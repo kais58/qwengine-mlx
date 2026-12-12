@@ -1,0 +1,414 @@
+"""Exercise real Qwen4 cache updates with a small, randomly initialized model."""
+
+import unittest
+from copy import copy
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import mlx.core as mx
+from mlx_lm.models.cache import ArraysCache, CacheList, LRUPromptCache
+from mlx_lm.models.qwen4_exp.config import ModelArgs
+from mlx_lm.models.qwen4_exp.model import Model
+
+from qwengine_mlx.backend import MetalGatedResidual, MetalNGramEmbedding
+from qwengine_mlx.chat import GenerationParams
+from qwengine_mlx.draft import _Tap, keep_draft_context, prompt_ids
+from qwengine_mlx.speculative import (
+    Lookup,
+    VerifiedRow,
+    SpeculativeDecoding,
+    accepted_count,
+)
+from qwengine_mlx.verify import Verifier
+from qwengine_mlx.streams import MetalStreams
+
+
+def tiny_model(hidden_size=128):
+    args = ModelArgs(
+        model_type="qwen4_moe",
+        text_config=dict(
+            hidden_size=hidden_size,
+            num_hidden_layers=4,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=128,
+            vocab_size=256,
+            rms_norm_eps=1e-6,
+            rope_parameters={"rope_theta": 1e7},
+            eos_token_id=255,
+            num_experts=8,
+            num_experts_per_tok=2,
+            moe_intermediate_size=64,
+            shared_expert_intermediate_size=64,
+            linear_num_key_heads=1,
+            linear_num_value_heads=2,
+            linear_key_head_dim=128,
+            linear_value_head_dim=128,
+            linear_conv_kernel_dim=4,
+            hc_count=4,
+            hc_lowrank=64 if hidden_size == 2048 else 16,
+            indexer_n_heads=2,
+            indexer_kv_heads=1,
+            indexer_head_dim=128,
+            indexer_budget=32,
+            indexer_compress_ratio=4,
+            ngram_size=3,
+            heads_per_ngram=1,
+            ngram_vocab_size_base=128,
+            ple_embed_dim=128,
+            ple_layer_ids=[2],
+        ),
+    )
+    mx.random.seed(171)
+    model = Model(args)
+    model.eval()
+    ple = model.layers[1].ple
+    ple.ple_embedding = MetalNGramEmbedding(ple.ple_embedding)
+    mx.eval(model.parameters())
+    return model
+
+
+class LookupTests(unittest.TestCase):
+    def test_draft_features_have_the_same_lifetime_and_budget_as_the_prefix(self):
+        cache = ArraysCache(1)
+        cache[0] = mx.zeros((1, 4))
+        draft = SimpleNamespace(snapshot=lambda: mx.ones((1, 8)))
+        store = LRUPromptCache(max_size=2, max_bytes=64)
+        keep_draft_context(store, draft)
+        store.insert_cache(None, [1, 2], [cache], cache_type="user")
+        self.assertEqual(store.nbytes, 48)
+        prefix, rest = store.fetch_nearest_cache(None, [1, 2, 3])
+        self.assertEqual(rest, [3])
+        self.assertEqual(prefix.draft_tail.nbytes, 32)
+        store.insert_cache(None, [1, 2, 3], prefix)
+        self.assertEqual(store.nbytes, 64)
+        restored, _ = store.fetch_nearest_cache(None, [1, 2, 3])
+        self.assertFalse(hasattr(restored, "draft_tail"))
+        self.assertIsNone(store.fetch_nearest_cache(None, [4, 5])[0])
+        small = LRUPromptCache(max_size=1, max_bytes=24)
+        keep_draft_context(small, draft)
+        small.insert_cache(None, [1, 2], [cache], cache_type="user")
+        self.assertEqual(small.nbytes, 16)
+        self.assertFalse(
+            hasattr(small.fetch_nearest_cache(None, [1, 2])[0], "draft_tail")
+        )
+
+    def test_delegation_preserves_the_native_sampler(self):
+        default = GenerationParams()
+        for params, n, limit, processors in [
+            (GenerationParams(speculative=False), 150, 256, []),
+            (GenerationParams(xtc_probability=0.5), 150, 256, []),
+            (GenerationParams(logprobs=1), 150, 256, []),
+            (default, 150, 256, [object()]),
+            (default, 32, 8, []),
+            (default, 4096, 128, []),
+            (default, 32700, 256, []),
+        ]:
+            request = SimpleNamespace(tokens=range(n), params=params)
+            gen = SimpleNamespace(request=request, max_tokens=limit)
+            base = Mock()
+            queue = SpeculativeDecoding(base, None, None, {}, object(), 768, 8)
+            sampler = object()
+            queue.add(gen, sampler=sampler, logits_processors=processors)
+            base.add.assert_called_once_with(
+                gen, sampler=sampler, logits_processors=processors
+            )
+            self.assertIsNone(queue.row)
+
+    def test_draft_supplement_is_local_and_bounded(self):
+        self.assertEqual(
+            prompt_ids([22, 49119, 49120, 52222, 248044, 248075, 49120], 49152),
+            [52222, 49120],
+        )
+        self.assertEqual(
+            prompt_ids(list(range(52000, 53000)), 49152), list(range(52488, 53000))
+        )
+        self.assertEqual(prompt_ids([54001, 54901], 248320), [])
+
+    def test_delimiter_does_not_hide_the_edit(self):
+        delimiter = [8000, 8001, 8002]
+        prefix = delimiter + [17, 18, 19, 902, 903]
+        source = list(range(100, 500)) + [17, 18, 19] + list(range(600, 1000))
+        p = prefix + source + delimiter
+        lookup = Lookup(p, 768)
+        probe = lookup.propose(p + source[:8], 1024)
+        lookup.observe(probe, source[8:72])
+        block = lookup.propose(p + source[:72], 1024)
+        self.assertGreater(len(block), 327)
+        self.assertLess(len(block), 360)
+        self.assertEqual(block, source[72 : 72 + len(block)])
+
+    def test_prefer_nearby_copy_after_mismatch(self):
+        source = list(range(250))
+        p = source + source[42:48] + [400]
+        lookup = Lookup(p, 128)
+        a = lookup.propose(p + source[:10], 512)
+        lookup.observe(a, source[10:41] + [530])
+        self.assertEqual(
+            lookup.propose(p + source[:41] + [530] + source[42:48], 512)[0], 48
+        )
+
+    def test_learn_only_from_verified_corrections(self):
+        p = (
+            list(range(40))
+            + [900, 901]
+            + list(range(50, 90))
+            + [900, 901]
+            + list(range(100, 180))
+        )
+        seen = p + p[:10]
+        lookup = Lookup(p, 128)
+        first = lookup.propose(seen, 256)
+        lookup.observe(first, p[10:40] + [700])
+        # A single correction is insufficient to infer a multi-token edit.
+        self.assertEqual(lookup.edits, {})
+        second = lookup.propose(p + p[:40] + [700, 701, 702] + p[42:48], 256)
+        self.assertEqual(second[34:38], [700, 701, 702, 100])
+        self.assertEqual(lookup.source[37], 84)
+        # A later target rejection wins and invalidates the inferred edit.
+        lookup.observe(second, second[:34] + [900])
+        self.assertEqual(lookup.edits, {})
+
+    def test_longer_tokenization_wins_at_either_registration_order(self):
+        for order in (True, False):
+            lookup = Lookup([11, 20, 30, 11, 20, 30], 64)
+            rules = [([11, 20], [77]), ([20], [88, 89])]
+            for before, after in rules if order else reversed(rules):
+                lookup._remember(0, before, after)
+            self.assertEqual(lookup._copy(0, 6, 63), [77, 30, 77, 30])
+            self.assertEqual(lookup.source, [None, 2, None, 5, 6])
+
+    def test_replacement_crosses_probe_boundary(self):
+        p = list(range(128))
+        lookup = Lookup(p, 96)
+        lookup.edits[70] = (6, [1024, 1025, 1026])
+        tokens = p + p[:9]
+        proposal = lookup.propose(tokens, 128)
+        self.assertEqual(proposal, p[9:69])
+        lookup.observe(proposal, proposal + [69])
+        self.assertEqual(
+            lookup.propose(tokens + p[9:70], 96)[:4], [1024, 1025, 1026, 76]
+        )
+
+    def test_quoted_terms_are_proposals_and_can_be_rejected(self):
+        tokenizer = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        source = "header\n" + "x" * 32 + " prior()\n" + "y" * 90
+        for message in (
+            "Use `newer` where `prior` occurs",
+            "Change `prior` to `newer`",
+        ):
+            p = tokenizer.encode(f"```\n{source}\n```\n{message}")
+            lookup = Lookup(p, 256, tokenizer)
+            proposal = lookup.propose(p + tokenizer.encode("header\n"), 256)
+            # Only source-to-destination order is a hint.
+            text = "prior" if message.startswith("Use") else "newer"
+            self.assertIn(text + "()", tokenizer.decode(proposal))
+            target = tokenizer.encode(source[7:])[: len(proposal) + 1]
+            count = accepted_count(proposal, target, set())
+            lookup.observe(proposal, target[:count])
+            self.assertEqual(lookup.edits, {})
+
+    def test_never_admit_unverified_tokens(self):
+        self.assertEqual(accepted_count([1, 2, 3], [1, 2, 3, 4], set()), 4)
+        self.assertEqual(accepted_count([1, 2, 3], [1, 2, 3, 4], {2}), 2)
+        self.assertEqual(accepted_count([1, 2, 3], [1, 4, 3, 4], set()), 2)
+        self.assertEqual(accepted_count([1], [9, 7], set()), 1)
+        with self.assertRaises(ValueError):
+            accepted_count([1], [1], set())
+
+    def test_ramp_up_and_break(self):
+        prompt = list(range(1000))
+        lookup = Lookup(prompt, 512)
+        self.assertEqual(lookup.propose([4] * 8, 900), [])
+        part = lookup.propose(prompt[:12], 900)
+        self.assertEqual(part, prompt[12:75])
+        lookup.observe(part, part + [75])
+        more = lookup.propose(prompt[:76], 900)
+        self.assertEqual(more, prompt[76:587])
+        lookup.observe(more, more[:39] + [8000])
+        self.assertEqual(lookup.propose(prompt[:115] + [8000], 900), [])
+        self.assertEqual(lookup.propose(prompt[:115], 2), [115])
+
+
+@unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+class VerificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.model = tiny_model()
+
+    def prefill(self, ids):
+        cache = self.model.make_cache()
+        mx.eval(self.model(mx.array([ids]), cache=cache))
+        return cache
+
+    def assertCacheClose(self, actual, expected):
+        for a, b in zip(actual, expected, strict=True):
+            if isinstance(a, CacheList):
+                for k in range(2):
+                    self.assertEqual(a[k].offset, b[k].offset)
+                    for field in ("keys", "values"):
+                        x = getattr(a[k], field)[:, :, : a[k].offset]
+                        y = getattr(b[k], field)[:, :, : b[k].offset]
+                        self.assertTrue(mx.allclose(x, y, atol=1e-4).item())
+            else:
+                for x, y in zip(a.cache, b.cache, strict=True):
+                    self.assertTrue(mx.allclose(x, y, atol=1e-4).item())
+
+    def test_replay_and_next_step(self):
+        verify = Verifier(self.model)
+        for width, count in [(8, n) for n in range(1, 9)] + [(69, 39)]:
+            with self.subTest(width=width, count=count):
+                ids = mx.array([list(range(30, 30 + width))])
+                cache = self.prefill(list(range(23)))
+                other = self.prefill(list(range(23)))
+                logits = verify(ids, cache)
+                mx.eval(logits)
+                verify.commit(count)
+                correct = self.model(ids[:, :count], cache=other)
+                self.assertTrue(
+                    mx.allclose(logits[:, :count], correct, atol=2e-4).item()
+                )
+                self.assertCacheClose(cache, other)
+                follow = mx.array([[71, 53]])
+                x = self.model(follow, cache=cache)
+                y = self.model(follow, cache=other)
+                self.assertTrue(mx.allclose(x, y, atol=2e-4).item())
+                self.assertCacheClose(cache, other)
+
+    def test_stream_fusion_across_ple_and_draft_taps(self):
+        model = tiny_model(hidden_size=2048)
+        model.set_dtype(mx.bfloat16)
+        for layer in model.layers:
+            layer.mlp.gate.weight = layer.mlp.gate.weight.astype(mx.float32)
+            layer.attn_hyper_connection = _Tap(
+                MetalGatedResidual(layer.attn_hyper_connection)
+            )
+            layer.mlp_hyper_connection = MetalGatedResidual(layer.mlp_hyper_connection)
+        model.model.hyper_connection_mixer = MetalGatedResidual(
+            model.model.hyper_connection_mixer
+        )
+        fused = copy(model)
+        fused.model = MetalStreams(model.model)
+        a, b = model.make_cache(), fused.make_cache()
+        for n in (25, 1, 8, 3, 9):
+            ids = mx.random.randint(0, 210, (1, n))
+            expected = model(ids, cache=a)
+            actual = fused(ids, cache=b)
+            self.assertTrue(mx.array_equal(expected, actual).item())
+            self.assertCacheClose(a, b)
+        seq = mx.array([[17, 19, 21, 23]])
+        expected = model(seq[:, :2], cache=a)
+        verify = Verifier(fused)
+        actual = verify(seq, b)
+        verify.commit(2)
+        self.assertTrue(mx.array_equal(expected, actual[:, :2]).item())
+        self.assertCacheClose(a, b)
+
+    def test_incomplete_blocks_cannot_be_cached(self):
+        prefix = list(range(19))
+        gen = SimpleNamespace(
+            request=SimpleNamespace(tokens=prefix, text_state="text"),
+            prompt_cache=self.prefill(prefix[:-1]),
+            max_tokens=24,
+            eos_token_ids=frozenset(),
+            num_generated=0,
+        )
+        row = VerifiedRow(self.model, gen, None, {}, None, 128, 8)
+        self.assertEqual(len(row.advance()), 1)
+        self.assertIsNone(row.checkpoint())
+        gen.num_generated += 1
+        cache, tokens = row.checkpoint()
+        self.assertCacheClose(cache, self.prefill(tokens))
+
+    def test_prompt_only_lookahead_stops_at_reasoning_budget(self):
+        prefix = list(range(17))
+        for budget in (1, 2, 7):
+            gen = SimpleNamespace(
+                request=SimpleNamespace(
+                    tokens=prefix,
+                    text_state="reasoning",
+                    params=GenerationParams(thinking_budget=budget),
+                ),
+                prompt_cache=self.prefill(prefix[:-1]),
+                max_tokens=12,
+                eos_token_ids=frozenset(),
+                num_generated=0,
+            )
+            tokenizer = SimpleNamespace(think_start_id=240, think_end_id=241)
+
+            def force(scores):
+                return mx.where(mx.isfinite(scores[:, 19]), 19, 241)
+
+            row = VerifiedRow(self.model, gen, tokenizer, {}, None, 128, 8, force)
+            while gen.num_generated < gen.max_tokens:
+                gen.num_generated += len(row.advance())
+            cache, tokens = row.checkpoint()
+            self.assertEqual(
+                tokens, prefix + [19] * budget + [241] + [19] * (11 - budget)
+            )
+            self.assertCacheClose(cache, self.prefill(tokens))
+
+    def test_incorrect_order(self):
+        cache = self.prefill([1, 2])
+        verify = Verifier(self.model)
+        ids = mx.array([[3, 4]])
+        with self.assertRaises(ValueError):
+            verify.commit(1)
+        verify(ids, cache)
+        with self.assertRaises(ValueError):
+            verify(ids, cache)
+        for n in [0, 3]:
+            with self.assertRaises(ValueError):
+                verify.commit(n)
+        verify.commit(1)
+
+    def test_target_draws_and_stop_inside_a_block(self):
+        prefix = list(range(19))
+        gen = SimpleNamespace(
+            request=SimpleNamespace(
+                tokens=prefix,
+                text_state="reasoning",
+                params=GenerationParams(temperature=0.3, thinking_budget=3),
+            ),
+            prompt_cache=self.prefill(prefix[:-1]),
+            max_tokens=32,
+            eos_token_ids=frozenset(),
+            num_generated=0,
+            num_computed=18,
+        )
+        tokenizer = SimpleNamespace(think_start_id=240, think_end_id=241)
+        draft = SimpleNamespace(
+            supplement=lambda tokens: None,
+            features=lambda count: mx.zeros((count, 1)),
+            propose=lambda kv, anchor, features, pos, width, supp: mx.full(
+                (width - 1,), 17
+            ),
+        )
+        queue = SpeculativeDecoding(Mock(), self.model, tokenizer, {}, draft, 0, 8)
+
+        def sample(scores):
+            self.assertTrue(
+                mx.allclose(
+                    mx.logsumexp(scores, axis=-1), mx.zeros(scores.shape[:1]), atol=1e-5
+                ).item()
+            )
+            return mx.where(mx.isfinite(scores[:, 17]), 17, 241)
+
+        queue.add(gen, sampler=sample, logits_processors=[])
+        for expected in ([17], [17, 17], [241]):
+            result = list(queue.decode())
+            self.assertEqual([r[1] for r in result], expected)
+            gen.num_generated += len(result)
+        more = queue.decode()
+        self.assertEqual(next(more)[1], 17)
+        gen.num_generated += 1
+        queue.drop(gen)
+        self.assertEqual(list(more), [])
+        self.assertEqual(queue.remove_dropped(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

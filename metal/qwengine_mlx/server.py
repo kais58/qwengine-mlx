@@ -8,6 +8,7 @@ from mlx_lm.server_v2.api import app
 from .backend import DEFAULT_CONTEXT, load_engine
 from .chat import GenerationParams, QwenEngine, router
 from .cli import nonnegative, positive
+from .options import add_speculation_options, check_speculation, load_drafter
 
 
 def main():
@@ -48,13 +49,16 @@ def main():
         type=nonnegative,
         help="default maximum thinking tokens per reply",
     )
+    add_speculation_options(p)
     args = p.parse_args()
+    check_speculation(p, args)
     if min(args.prompt_cache_entries, args.prompt_cache_mib) < 0:
         p.error("prompt cache limits must be nonnegative")
     if args.ctx < 2 or not 1 <= args.port <= 65535:
         p.error("expected --ctx >= 2 and a port from 1 to 65535")
     model, tokenizer, ctx = load_engine(args.model_dir, args.ple)
     mx.set_cache_limit(1024**3)
+    drafter = load_drafter(model, args)
     config = settings.EngineConfig(
         context_length=min(args.ctx, ctx),
         max_tokens=512,
@@ -65,7 +69,15 @@ def main():
         prompt_cache_bytes=args.prompt_cache_mib * 1024**2,
     )
     state = app.ServerState(
-        engine=QwenEngine(model, tokenizer, config=config, gpu_ple=args.ple == "gpu"),
+        engine=QwenEngine(
+            model,
+            tokenizer,
+            config=config,
+            gpu_ple=args.ple == "gpu",
+            drafter=drafter,
+            lookup_width=args.prompt_lookup,
+            draft_width=args.draft_width,
+        ),
         tokenizer=tokenizer,
         config=settings.ServerConfig(
             model_id="qwen4",

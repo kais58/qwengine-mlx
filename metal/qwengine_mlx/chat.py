@@ -1,7 +1,6 @@
 """Connect Qwen4's thinking budget to the pinned MLX-LM chat server."""
 
 import dataclasses
-import os
 
 import fastapi
 import mlx.core as mx
@@ -12,6 +11,7 @@ from mlx_lm.server_v2.api import app
 from mlx_lm.server_v2.api.openai import route, schema
 from mlx_lm.server_v2.engine.core import Engine
 
+from .options import decode_buffers
 from .prefix_cache import RecurrentPromptTrie, learn_branches
 from .reasoning import thinking_limit, thinking_processor
 
@@ -19,10 +19,12 @@ from .reasoning import thinking_limit, thinking_processor
 @pydantic.dataclasses.dataclass(frozen=True, kw_only=True)
 class GenerationParams(settings.GenerationParams):
     thinking_budget: int | None = None
+    speculative: bool = True
 
 
 class ChatRequest(schema.ChatRequest):
     thinking_budget: int | None = pydantic.Field(default=None, ge=0)
+    speculative: bool | None = None
 
 
 router = fastapi.APIRouter(route_class=route.OpenAIRoute)
@@ -34,8 +36,11 @@ async def chat_completions(
     body: ChatRequest, req: fastapi.Request, state: app.ServerStateDep
 ):
     params = state.config.default_params
-    if body.thinking_budget is not None:
-        params = dataclasses.replace(params, thinking_budget=body.thinking_budget)
+    overrides = body.model_dump(
+        include={"thinking_budget", "speculative"}, exclude_none=True
+    )
+    if overrides:
+        params = dataclasses.replace(params, **overrides)
         # One request can override the default without changing other clients' settings.
         config = state.config.model_copy(update={"default_params": params})
         state = dataclasses.replace(state, config=config)
@@ -61,28 +66,25 @@ router.routes.extend(
 
 
 class QwenEngine(Engine):
-    def __init__(self, model, tokenizer, *, config, gpu_ple=False):
+    def __init__(
+        self,
+        model,
+        tokenizer,
+        *,
+        config,
+        gpu_ple=False,
+        drafter=None,
+        lookup_width=0,
+        draft_width=8,
+    ):
         super().__init__(model, tokenizer, config=config)
         # ArraysCache can never trim, even before a rotating KV cache fills.
         self._recurrent_cache = hasattr(model, "make_cache") and any(
             type(layer) is ArraysCache for layer in model.make_cache()
         )
+        self._speculation = (drafter, lookup_width, draft_width)
         self._budget_tokenizer = tokenizer
-        self._decode_buffers = {}
-        if (
-            gpu_ple
-            and config.decode_concurrency == 1
-            and hasattr(mx, "config")
-            and mx.device_info()["device_name"] == "Apple M4 Max"
-        ):
-            # MLX caches the first queried default. Loading the model normally
-            # primes both limits to 50 on a Max GPU before this engine exists.
-            defaults = {"MLX_MAX_OPS_PER_BUFFER": 600, "MLX_MAX_MB_PER_BUFFER": 1024}
-            self._decode_buffers = {
-                name: value
-                for name, value in defaults.items()
-                if name not in os.environ and mx.config.get(name, 50) == 50
-            }
+        self._decode_buffers = decode_buffers(gpu_ple, config.decode_concurrency)
 
     async def start(self):
         await super().start()
@@ -128,3 +130,21 @@ class QwenEngine(Engine):
             return add(generation, sampler=sampler, logits_processors=logits_processors)
 
         decoding.add = add_with_budget
+
+        drafter, lookup_width, draft_width = self._speculation
+        if drafter is not None:
+            from .draft import keep_draft_context
+
+            keep_draft_context(self._worker._cache_store, drafter)
+        if drafter is not None or lookup_width:
+            from .speculative import SpeculativeDecoding
+
+            self._worker._decoding = SpeculativeDecoding(
+                decoding,
+                self._model,
+                self._budget_tokenizer,
+                self._decode_buffers,
+                drafter,
+                lookup_width,
+                draft_width,
+            )

@@ -1,12 +1,21 @@
 import argparse
 import json
 import sys
+import time
+from contextlib import nullcontext
 from pathlib import Path
 
+import mlx.core as mx
 from mlx_lm import stream_generate
 from mlx_lm.sample_utils import make_sampler
 
 from .backend import DEFAULT_CONTEXT, load_engine
+from .options import (
+    add_speculation_options,
+    check_speculation,
+    decode_buffers,
+    load_drafter,
+)
 from .reasoning import thinking_limit, thinking_processor
 
 
@@ -22,6 +31,106 @@ def nonnegative(value):
     if n < 0:
         raise argparse.ArgumentTypeError("expected a nonnegative integer")
     return n
+
+
+def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
+    """Drive the same single-row verifier as HTTP without a server process."""
+    from mlx_lm.generate import GenerationResponse, wired_limit
+    from mlx_lm.server_v2.engine.generations import Generation
+    from mlx_lm.server_v2.engine.protocol import Request
+
+    from .chat import GenerationParams
+    from .speculative import VerifiedRow
+
+    detok = tokenizer.detokenizer
+    request = Request(
+        tokens,
+        params=GenerationParams(
+            max_tokens=args.max_new, thinking_budget=args.thinking_budget
+        ),
+        text_state="reasoning" if thinking else None,
+    )
+    cache = model.make_cache()
+    generation = Generation(
+        handle=0,
+        request=request,
+        max_tokens=args.max_new,
+        eos_token_ids=frozenset(tokenizer.eos_token_ids),
+        detokenizer=detok,
+        text_reader=None,
+        stop_reader=None,
+        prompt_cache=cache,
+        num_prefilled=len(tokens) - 1,
+    )
+    with wired_limit(model, [mx.default_stream(mx.gpu)]):
+        start = time.perf_counter()
+        for i in range(0, len(tokens) - 1, 1024):
+            part = tokens[i : min(i + 1024, len(tokens) - 1)]
+            model.model(mx.array([part]), cache=cache)
+            mx.eval([c.state for c in cache])
+        row = VerifiedRow(
+            model,
+            generation,
+            tokenizer,
+            decode_buffers(True, 1),
+            drafter,
+            args.prompt_lookup,
+            args.draft_width,
+        )
+        count = 0
+        while count < args.max_new:
+            for token in row.advance():
+                if not count:
+                    first = time.perf_counter()
+                count += 1
+                eos = token in tokenizer.eos_token_ids
+                if not eos:
+                    detok.add_token(token)
+                done = eos or count >= args.max_new
+                if done:
+                    detok.finalize()
+                yield GenerationResponse(
+                    token=token,
+                    text=detok.last_segment,
+                    logprobs=None,
+                    from_draft=False,
+                    prompt_tokens=len(tokens),
+                    prompt_tps=len(tokens) / (first - start),
+                    generation_tokens=count,
+                    generation_tps=(count - 1) / max(time.perf_counter() - first, 1e-9),
+                    peak_memory=mx.get_peak_memory() / 1e9,
+                    finish_reason=("stop" if eos else "length") if done else None,
+                )
+                if done:
+                    return
+
+
+def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, processors):
+    if (drafter or args.prompt_lookup) and len(tokens) + args.max_new <= 32768:
+        yield from verified_stream(model, tokenizer, tokens, args, drafter, thinking)
+        return
+    limits = (
+        decode_buffers(args.ple == "gpu", 1)
+        if len(tokens) + args.max_new <= 32768
+        else {}
+    )
+    # Keep native MLX settings on the prompt. Larger buffers only help
+    # the steady-state single-row decode on the M4 Max.
+    stream = stream_generate(
+        model,
+        tokenizer,
+        tokens,
+        max_tokens=args.max_new,
+        sampler=sampler,
+        logits_processors=processors,
+        prefill_step_size=256,
+    )
+    first = next(stream, None)
+    if first is None:
+        return
+    yield first
+    with mx.config.scoped_update(**limits) if limits else nullcontext():
+        yield from stream
 
 
 def main():
@@ -54,7 +163,9 @@ def main():
     )
     p.add_argument("--greedy", action="store_true")
     p.add_argument("--stats", action="store_true")
+    add_speculation_options(p)
     args = p.parse_args()
+    check_speculation(p, args)
     messages = []
     tools = None
     if args.messages:
@@ -71,6 +182,9 @@ def main():
     elif not args.chat:
         messages.append({"role": "user", "content": args.prompt})
     model, tokenizer, ctx = load_engine(args.model_dir, args.ple)
+    if args.dflash or args.dflash_dir or args.prompt_lookup:
+        mx.set_cache_limit(1024**3)
+    drafter = load_drafter(model, args)
     sampler = make_sampler(temp=0 if args.greedy else 0.7, top_p=0.95)
     while True:
         if args.chat:
@@ -98,14 +212,8 @@ def main():
             [thinking_processor(tokenizer, len(tokens), budget)] if thinking else []
         )
         content, reasoning = [], []
-        for part in stream_generate(
-            model,
-            tokenizer,
-            tokens,
-            max_tokens=args.max_new,
-            sampler=sampler,
-            logits_processors=processors,
-            prefill_step_size=256,
+        for part in generate(
+            model, tokenizer, tokens, args, drafter, sampler, thinking, processors
         ):
             if part.token == tokenizer.think_end_id:
                 thinking = False

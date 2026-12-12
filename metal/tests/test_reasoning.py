@@ -77,6 +77,7 @@ class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
             messages=[{"role": "user", "content": "2+2?"}],
             reasoning_effort="high",
             thinking_budget=12,
+            speculative=False,
             max_completion_tokens=1,
             max_tokens=128,
         )
@@ -87,4 +88,6 @@ class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
         forwarded, _, per_request = upstream.await_args.args
         self.assertEqual(forwarded.chat_template_kwargs["reasoning_effort"], "off")
         self.assertEqual(per_request.config.default_params.thinking_budget, 12)
+        self.assertFalse(per_request.config.default_params.speculative)
+        self.assertTrue(state.config.default_params.speculative)
         self.assertIsNone(state.config.default_params.thinking_budget)
