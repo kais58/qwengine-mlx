@@ -9,6 +9,7 @@ from mlx_lm.models.qwen4_exp.layers import SparseMoeBlock, _keep_last
 from .delta import MetalDelta
 from .kernels import kernel
 from .mapped import MappedTables
+from .streams import MetalStreams
 
 DEFAULT_CONTEXT = 131072
 MODEL = "mlx-community/Qwen4-35B-A3B-4bit-text"
@@ -171,6 +172,9 @@ class MetalGatedResidual(nn.Module):
         self.fused = (
             self.hc == 4
             and self.lowrank == 256
+            and self.hc_norm.group_size == 2048
+            and self.hc_norm.eps == 1e-6
+            and self.hc_norm.weight.dtype == mx.bfloat16
             and isinstance(up, nn.QuantizedLinear)
             and up.weight.shape == (8192, 32)
             and up.group_size == 64
@@ -181,8 +185,9 @@ class MetalGatedResidual(nn.Module):
             and mx.device_info()["device_name"] == "Apple M4 Max"
         )
 
-    def __call__(self, hyper):
-        normed = self.hc_norm(hyper)
+    def __call__(self, hyper, normed=None):
+        if normed is None:
+            normed = self.hc_norm(hyper)
         down = self.input_mix_weight_down(normed)
         if (
             self.fused
@@ -237,4 +242,14 @@ def load_engine(model_dir=None, ple="mmap"):
     model.model.hyper_connection_mixer = MetalGatedResidual(
         model.model.hyper_connection_mixer
     )
+    if (
+        model.model.hyper_connection_mixer.fused
+        and getattr(model.model.embed_tokens, "scales", None) is not None
+        and model.model.embed_tokens.scales.dtype == mx.bfloat16
+        and all(
+            layer.attn_hyper_connection.fused and layer.mlp_hyper_connection.fused
+            for layer in model.layers
+        )
+    ):
+        model.model = MetalStreams(model.model)
     return model, tokenizer, config["text_config"]["max_position_embeddings"]

@@ -13,9 +13,28 @@ from qwengine_mlx.backend import (
     stream_mix,
 )
 from qwengine_mlx.delta import delta_conv, delta_gate
+from qwengine_mlx.streams import inject_norm
 
 
 class KernelTests(unittest.TestCase):
+    @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+    def test_residual_injection_and_next_norm(self):
+        mx.random.seed(75)
+        for n in range(1, 9):
+
+            def sample(*shape):
+                return mx.random.normal(shape).astype(mx.bfloat16)
+
+            h = sample(1, n, 8192)
+            x = sample(1, n, 2048)
+            gate = sample(1, n, 4)
+            w = sample(8192)
+            updated, normed = inject_norm(h, x, gate, w)
+            ref = h + (x[..., None, :] * gate[..., None]).reshape(h.shape)
+            rms = mx.fast.rms_norm(ref.reshape(1, n, 4, 2048), None, eps=1e-6)
+            self.assertTrue(mx.array_equal(updated, ref).item())
+            self.assertTrue(mx.array_equal(normed, rms.reshape(h.shape) * w).item())
+
     @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
     def test_delta_convolution_normalization_and_output_gate(self):
         mx.random.seed(42)
