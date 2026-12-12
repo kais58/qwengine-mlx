@@ -87,6 +87,7 @@ class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
         ) as upstream:
             await chat.chat_completions(body, None, state)
         forwarded, _, per_request = upstream.await_args.args
+        self.assertIs(per_request.prompts, state.prompts)
         self.assertEqual(forwarded.chat_template_kwargs["reasoning_effort"], "off")
         self.assertEqual(per_request.config.default_params.thinking_budget, 12)
         self.assertFalse(per_request.config.default_params.speculative)

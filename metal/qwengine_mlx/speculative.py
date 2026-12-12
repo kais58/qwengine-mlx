@@ -544,6 +544,12 @@ class SpeculativeDecoding:
             or params.logprobs is not None
             or logits_processors
             or generation.max_tokens < 32
+            # Short function arguments usually finish before a draft
+            # window can amortize its verification cost.
+            or (
+                getattr(request, "parse_tool_calls", False)
+                and generation.max_tokens <= 128
+            )
             or (len(request.tokens) > 2048 and generation.max_tokens < 256)
             or len(request.tokens) + generation.max_tokens > 32768
             or (not self.drafter and len(request.tokens) < 128)

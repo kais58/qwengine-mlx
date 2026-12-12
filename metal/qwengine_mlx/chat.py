@@ -1,6 +1,7 @@
 """Connect Qwen4's thinking budget to the pinned MLX-LM chat server."""
 
 import dataclasses
+from copy import copy
 
 import fastapi
 import mlx.core as mx
@@ -14,6 +15,7 @@ from mlx_lm.server_v2.engine.core import Engine
 from .options import decode_buffers
 from .prefix_cache import RecurrentPromptTrie, learn_branches
 from .reasoning import thinking_limit, thinking_processor
+from .tool_calls import ToolReply, tool_tokenizer
 
 
 @pydantic.dataclasses.dataclass(frozen=True, kw_only=True)
@@ -41,11 +43,14 @@ async def chat_completions(
     overrides = body.model_dump(
         include={"thinking_budget", "speculative", "match_greedy"}, exclude_none=True
     )
+    parse = body.tools and body.tool_choice != "none"
+    if overrides or parse:
+        # Keep the shared prompt thread pool, which is an init=False field.
+        state = copy(state)
     if overrides:
         params = dataclasses.replace(params, **overrides)
         # One request can override the default without changing other clients' settings.
-        config = state.config.model_copy(update={"default_params": params})
-        state = dataclasses.replace(state, config=config)
+        state.config = state.config.model_copy(update={"default_params": params})
     total = (
         body.max_completion_tokens or body.max_tokens or state.engine.config.max_tokens
     )
@@ -58,6 +63,15 @@ async def chat_completions(
             "enable_thinking": None,
         }
         body = body.model_copy(update={"chat_template_kwargs": kwargs})
+    if (
+        parse
+        and state.tokenizer.tool_call_start == "<tool_call>"
+        and state.tokenizer.tool_call_end == "</tool_call>"
+        and len(state.tokenizer.tool_call_start_tokens) == 1
+        and len(state.tokenizer.tool_call_end_tokens) == 1
+    ):
+        state.tokenizer = tool_tokenizer(state.tokenizer)
+        state.engine = ToolReply(state.engine, state.tokenizer, body.tools)
     return await route.chat_completions(body, req, state)
 
 

@@ -452,6 +452,69 @@ class Run:
         """Use three SSE clients alongside three normal clients."""
         self.tools(mixed_only=True)
 
+    def parallel_tools(self):
+        """Two calls in one answer, including a local JSON Schema reference."""
+        weather = {
+            "name": "get_weather",
+            "description": "Return the current weather for a single city. To request more than one location, make a separate call for every city.",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+                "additionalProperties": False,
+            },
+        }
+        train = {
+            "name": "get_schedule",
+            "description": "Return today's departure times for a single numbered station. station_id is an integer.",
+            "parameters": {
+                "type": "object",
+                "properties": {"station_id": {"$ref": "#/$defs/Station"}},
+                "$defs": {"Station": {"type": "integer"}},
+                "required": ["station_id"],
+            },
+        }
+        instruction = {
+            "role": "system",
+            "content": (
+                "You can use multiple tools at once. For independent requests always "
+                "output one separate tool call for each request in the same response. "
+                "Do not wait for one result before making the next call."
+            ),
+        }
+        for key, functions, question in (
+            (
+                "weather",
+                [weather],
+                "What is the current weather in Lima and Oslo? Use get_weather once "
+                "per city. Make the two function calls in parallel now.",
+            ),
+            (
+                "mixed",
+                [weather, train],
+                "What is the weather in Lima and what is today's departure schedule "
+                "for station 175? Use both functions in parallel. I need two tool "
+                "calls in the same response.",
+            ),
+            (
+                "pair",
+                [train],
+                "What time are today's trains from stations 175 and 92? Make two "
+                "separate get_schedule calls in one response, one call for each station.",
+            ),
+        ):
+            tools = [dict(type="function", function=fn) for fn in functions]
+            for stream in (False, True):
+                self.chat(
+                    f"parallel/{key}/{int(stream)}",
+                    [instruction, *msg(question)],
+                    128,
+                    tools=tools,
+                    tool_choice="auto",
+                    parallel_tool_calls=True,
+                    stream=stream,
+                )
+
     def paired_tools(self):
         """Repeat the two automatic six-client waves from upstream 338e2ec."""
         fn = {
@@ -604,6 +667,7 @@ def main():
             "overlap",
             "tools",
             "tool_streams",
+            "parallel_tools",
             "paired_tools",
             "formats",
             "plain_json",

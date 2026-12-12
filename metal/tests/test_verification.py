@@ -163,6 +163,19 @@ class LookupTests(unittest.TestCase):
             )
             self.assertIsNone(queue.row)
 
+    def test_short_tool_request_stays_on_the_ordinary_queue(self):
+        request = SimpleNamespace(
+            tokens=range(192),
+            params=GenerationParams(temperature=0),
+            parse_tool_calls=True,
+        )
+        generation = SimpleNamespace(request=request, max_tokens=128)
+        base = Mock()
+        queue = SpeculativeDecoding(base, None, None, {}, object(), 768, 8)
+        queue.add(generation, sampler=None, logits_processors=[])
+        base.add.assert_called_once_with(generation, sampler=None, logits_processors=[])
+        self.assertIsNone(queue.row)
+
     def test_draft_supplement_is_local_and_bounded(self):
         self.assertEqual(
             prompt_ids([22, 49119, 49120, 52222, 248044, 248075, 49120], 49152),
