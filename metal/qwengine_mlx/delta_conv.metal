@@ -1,8 +1,11 @@
 // One SIMD group owns one 128-channel head. Each lane filters four
 // adjacent channels, preserving the convolution and SiLU BF16 boundaries.
 const uint first = thread_position_in_grid.x * 4;
-const uint row = thread_position_in_grid.y;
-const uint idx = first + row * 8192;
+// Each sequence has its own three history rows immediately before
+// the current inputs. Only the output arrays omit those rows.
+const uint batch = thread_position_in_grid.z;
+const uint row = batch * threads_per_grid.y + thread_position_in_grid.y;
+const uint idx = first + (row + 3 * batch) * 8192;
 T values[4];
 float sum = 0;
 for (uint c = 0; c < 4; ++c) {

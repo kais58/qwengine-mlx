@@ -403,6 +403,13 @@ class VerificationTests(unittest.TestCase):
             actual = fused(ids, cache=b)
             self.assertTrue(mx.array_equal(expected, actual).item())
             self.assertCacheClose(a, b)
+        base_cache, batch_cache = model.make_cache(), fused.make_cache()
+        for width in (13, 1, 1, 1):
+            ids = mx.random.randint(0, 210, (5, width))
+            expected = model(ids, cache=base_cache)
+            actual = fused(ids, cache=batch_cache)
+            self.assertTrue(mx.array_equal(expected, actual).item())
+            self.assertCacheClose(base_cache, batch_cache)
         seq = mx.array([[17, 19, 21, 23]])
         expected = model(seq[:, :2], cache=a)
         verify = Verifier(fused)

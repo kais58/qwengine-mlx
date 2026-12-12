@@ -20,18 +20,23 @@ class KernelTests(unittest.TestCase):
     @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
     def test_residual_injection_and_next_norm(self):
         mx.random.seed(75)
-        for n in (*range(1, 9), 127, 1024):
+        for batch, n in [(1, i) for i in (*range(1, 9), 127, 1024)] + [
+            (3, 1),
+            (32, 1),
+            (192, 1),
+            (7, 5),
+        ]:
 
             def sample(*shape):
                 return mx.random.normal(shape).astype(mx.bfloat16)
 
-            h = sample(1, n, 8192)
-            x = sample(1, n, 2048)
-            gate = sample(1, n, 4)
+            h = sample(batch, n, 8192)
+            x = sample(batch, n, 2048)
+            gate = sample(batch, n, 4)
             w = sample(8192)
             updated, normed = inject_norm(h, x, gate, w)
             ref = h + (x[..., None, :] * gate[..., None]).reshape(h.shape)
-            rms = mx.fast.rms_norm(ref.reshape(1, n, 4, 2048), None, eps=1e-6)
+            rms = mx.fast.rms_norm(ref.reshape(batch, n, 4, 2048), None, eps=1e-6)
             self.assertTrue(mx.array_equal(updated, ref).item())
             self.assertTrue(mx.array_equal(normed, rms.reshape(h.shape) * w).item())
 
@@ -42,23 +47,28 @@ class KernelTests(unittest.TestCase):
         def sample(*shape):
             return mx.random.normal(shape).astype(mx.bfloat16)
 
-        for n in (*range(1, 9), 127, 1024):
-            with self.subTest(rows=n):
-                seq = sample(1, n + 3, 8192)
+        for batch, n in [(1, i) for i in (*range(1, 9), 127, 1024)] + [
+            (3, 1),
+            (32, 1),
+            (192, 1),
+            (7, 5),
+        ]:
+            with self.subTest(rows=n, batch=batch):
+                seq = sample(batch, n + 3, 8192)
                 w = sample(8192, 4, 1)
                 mixed = nn.silu(mx.conv1d(seq, w, groups=8192))
                 q, k, v = mx.split(mixed, [2048, 4096], axis=-1)
                 q, k = normalize_qk(
-                    q.reshape(1, n, 16, 128),
-                    k.reshape(1, n, 16, 128),
+                    q.reshape(batch, n, 16, 128),
+                    k.reshape(batch, n, 16, 128),
                     inv_scale=128**-0.5,
                     eps=1e-6,
                 )
-                expected = (q, k, v.reshape(1, n, 32, 128))
+                expected = (q, k, v.reshape(batch, n, 32, 128))
                 for a, b in zip(delta_conv(seq, w), expected, strict=True):
                     self.assertTrue(mx.array_equal(a, b).item())
 
-                x = sample(1, n, 32, 128)
+                x = sample(batch, n, 32, 128)
                 z = sample(*x.shape)
                 weight = sample(128)
                 norm = mx.fast.rms_norm(x, weight, eps=1e-6)
@@ -73,6 +83,7 @@ class KernelTests(unittest.TestCase):
             mx.random.randint(-8, 8, shape).astype(mx.float32),
             mx.zeros(shape),
             mx.random.normal((1, 1024, 256)),
+            mx.random.normal((192, 1, 256)),
             mx.where(mx.arange(256) % 32 == 1, 1.0, -1.0)[None, None, :],
         ):
             ids, top = select_experts(logits)
@@ -96,13 +107,18 @@ class KernelTests(unittest.TestCase):
                 expected = stream_mix(up(x), normed, 4)
                 actual = project_mix(up, x, normed)
                 self.assertTrue(mx.array_equal(expected, actual).item())
+                x = x.reshape(rows, 1, 256)
+                normed = normed.reshape(rows, 1, 8192)
+                expected = stream_mix(up(x), normed, 4)
+                actual = project_mix(up, x, normed)
+                self.assertTrue(mx.array_equal(expected, actual).item())
 
     def test_mixer_activations_and_shared_expert(self):
         mx.random.seed(76)
-        for n in (1, 4, 8, 128, 1024):
+        for batch, n in [(1, i) for i in (1, 4, 8, 128, 1024)] + [(7, 1), (192, 1)]:
 
             def sample(*shape):
-                return mx.random.normal((1, n, *shape)).astype(mx.bfloat16)
+                return mx.random.normal((batch, n, *shape)).astype(mx.bfloat16)
 
             down = sample(260)
             low, inject = activate_mix(down)
@@ -111,7 +127,7 @@ class KernelTests(unittest.TestCase):
                 mx.array_equal(inject, 2 * mx.sigmoid(down[..., 256:] / 4)).item()
             )
             expert, h, g = sample(8, 2048), sample(2048), sample(1)
-            w = mx.softmax(mx.random.normal((1, n, 8)), axis=-1)
+            w = mx.softmax(mx.random.normal((batch, n, 8)), axis=-1)
             actual = combine_experts(expert, w, h, g)
             result = (expert * w[..., None]).sum(-2).astype(h.dtype)
             expected = result + mx.sigmoid(g) * h

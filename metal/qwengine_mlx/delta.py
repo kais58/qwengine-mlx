@@ -11,13 +11,13 @@ from .kernels import kernel
 
 
 def delta_conv(seq, weights):
-    n = seq.shape[1] - 3
+    batch, n = seq.shape[0], seq.shape[1] - 3
     return kernel("delta_conv", ("seq", "weights"), ("q", "k", "v"))(
         inputs=[seq, weights],
         template=[("T", seq.dtype)],
-        grid=(2048, n, 1),
+        grid=(2048, n, batch),
         threadgroup=(64, 1, 1),
-        output_shapes=[(1, n, heads, 128) for heads in (16, 16, 32)],
+        output_shapes=[(batch, n, heads, 128) for heads in (16, 16, 32)],
         output_dtypes=[seq.dtype] * 3,
     )
 
@@ -26,7 +26,7 @@ def delta_gate(x, z, weights):
     return kernel("delta_gate", ("x", "z", "w"), "out")(
         inputs=[x, z, weights],
         template=[("T", x.dtype)],
-        grid=(1024, x.shape[1], 1),
+        grid=(1024, x.shape[0] * x.shape[1], 1),
         threadgroup=(64, 1, 1),
         output_shapes=[x.shape],
         output_dtypes=[x.dtype],
@@ -79,15 +79,23 @@ class MetalDelta(nn.Module):
 
     def __call__(self, x, mask=None, cache=None):
         layer = self.base
+        batch, length = x.shape[:2]
         ready = (
             mask is None
             and cache is not None
             and cache[0] is not None
             and cache[1] is not None
-            and x.shape[0] == 1
+            and (
+                batch == 1
+                or (length == 1 and self._steps is None and cache.lengths is None)
+            )
         )
-        length = x.shape[1]
-        fused = ready and self.fused and 1 <= length <= 1024 and x.dtype == mx.bfloat16
+        fused = (
+            ready
+            and self.fused
+            and 1 <= batch * length <= 1024
+            and x.dtype == mx.bfloat16
+        )
         if self._steps is None and not fused:
             return layer(x, mask, cache)
         if not ready:
@@ -102,20 +110,20 @@ class MetalDelta(nn.Module):
                 nn.silu(layer.conv1d(seq)), [layer.key_dim, 2 * layer.key_dim], axis=-1
             )
             q, k = normalize_qk(
-                q.reshape(1, length, layer.n_k, layer.dk),
-                k.reshape(1, length, layer.n_k, layer.dk),
+                q.reshape(batch, length, layer.n_k, layer.dk),
+                k.reshape(batch, length, layer.n_k, layer.dk),
                 inv_scale=layer.dk**-0.5,
                 eps=1e-6,
             )
-            v = v.reshape(1, length, layer.n_v, layer.dv)
+            v = v.reshape(batch, length, layer.n_v, layer.dv)
         g = compute_g(layer.A_log, layer.in_proj_a(x), layer.dt_bias)
         beta = mx.sigmoid(layer.in_proj_b(x))
         if self._steps is not None:
             self._steps.append(_DeltaStep(cache, seq, cache[1], q, k, v, g, beta))
         out, cache[1] = gated_delta_kernel(q, k, v, g, beta, cache[1])
         cache.advance(length)
-        z = layer.in_proj_z(x).reshape(1, length, layer.n_v, layer.dv)
+        z = layer.in_proj_z(x).reshape(batch, length, layer.n_v, layer.dv)
         result = (
             delta_gate(out, z, layer.norm.weight) if fused else layer.norm(out, gate=z)
         )
-        return layer.out_proj(result.reshape(1, length, -1))
+        return layer.out_proj(result.reshape(batch, length, -1))

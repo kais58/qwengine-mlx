@@ -14,7 +14,7 @@ def inject_norm(h, x, gate, weight):
     return kernel("inject_norm", ("h", "x", "gate", "w"), ("out", "norm"))(
         inputs=[h, x, gate, weight],
         template=[("T", h.dtype)],
-        grid=(2048, h.shape[1], 1),
+        grid=(2048, h.shape[0] * h.shape[1], 1),
         threadgroup=(512, 1, 1),
         output_shapes=[h.shape, h.shape],
         output_dtypes=[h.dtype, h.dtype],
@@ -38,8 +38,10 @@ class MetalStreams(Qwen4ExpModel):
         if (
             cache is None
             or input_embeddings is not None
-            or ids.shape[0] != 1
-            or not 1 <= ids.shape[1] <= 1024
+            # Pointwise kernels can also cover one token from each sequence.
+            # Preserve the batch axis for attention, PLE and recurrent state.
+            or not (ids.shape[0] == 1 or ids.shape[1] == 1)
+            or not 1 <= ids.size <= 1024
         ):
             return super().__call__(ids, cache, input_embeddings)
 

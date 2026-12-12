@@ -93,7 +93,7 @@ def combine_experts(routed, weights, shared, gate):
     return kernel("experts", ("routed", "weights", "shared", "gate"), "out")(
         inputs=[routed, weights, shared, gate],
         template=[("T", shared.dtype)],
-        grid=(2048, shared.shape[1], 1),
+        grid=(2048, shared.shape[0] * shared.shape[1], 1),
         threadgroup=(256, 1, 1),
         output_shapes=[shared.shape],
         output_dtypes=[shared.dtype],
@@ -118,8 +118,8 @@ class MetalExperts(SparseMoeBlock):
     def __call__(self, x):
         if (
             x.ndim != 3
-            or x.shape[0] != 1
-            or not 1 <= x.shape[1] <= 1024
+            or not (x.shape[0] == 1 or x.shape[1] == 1)
+            or not 1 <= x.shape[0] * x.shape[1] <= 1024
             or x.shape[2] != 2048
             or x.dtype != mx.bfloat16
             or self.top_k != 8
@@ -139,19 +139,19 @@ class MetalExperts(SparseMoeBlock):
 
 
 def activate_mix(down):
-    rows = down.shape[1]
+    batch, length = down.shape[:2]
     return kernel("activate", ("down",), ("low", "inject"))(
         inputs=[down],
         template=[("T", down.dtype)],
-        grid=(260, rows, 1),
+        grid=(260, batch * length, 1),
         threadgroup=(128, 1, 1),
-        output_shapes=[(1, rows, 256), (1, rows, 4)],
+        output_shapes=[(batch, length, 256), (batch, length, 4)],
         output_dtypes=[down.dtype, down.dtype],
     )
 
 
 def project_mix(layer, x, normed):
-    rows = x.shape[1]
+    rows = x.shape[0] * x.shape[1]
     return kernel(
         "project_mix", ("inputs", "norm", "weights", "scales", "biases"), "out"
     )(
@@ -159,7 +159,7 @@ def project_mix(layer, x, normed):
         template=[("T", x.dtype), ("ROWS", rows)],
         grid=(2048 * (32 if rows == 1 else 16), 1, 1),
         threadgroup=(128, 1, 1),
-        output_shapes=[(1, rows, 2048)],
+        output_shapes=[(*x.shape[:2], 2048)],
         output_dtypes=[x.dtype],
     )[0]
 
@@ -199,15 +199,15 @@ class MetalGatedResidual(nn.Module):
         if (
             self.fused
             and down.ndim == 3
-            and down.shape[0] == 1
-            and 1 <= down.shape[1] <= 1024
+            and (down.shape[0] == 1 or down.shape[1] == 1)
+            and 1 <= down.shape[0] * down.shape[1] <= 1024
             and down.dtype == mx.bfloat16
         ):
             if self.use_combine:
                 x, inject = activate_mix(down)
             else:
                 x = nn.silu(down / self.hc)
-            if down.shape[1] <= 8 and not isinstance(
+            if down.shape[0] * down.shape[1] <= 8 and not isinstance(
                 self.input_mix_weight_up, OrderedLinear
             ):
                 mixed = project_mix(self.input_mix_weight_up, x, normed)
