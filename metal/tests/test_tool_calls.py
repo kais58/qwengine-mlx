@@ -95,7 +95,14 @@ class Tokenizer:
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):
     async def collect(
-        self, reason, *, last_closed=False, prose="", parallel=True, second="2"
+        self,
+        reason,
+        *,
+        last_closed=False,
+        prose="",
+        parallel=True,
+        second="2",
+        between="",
     ):
         tokenizer = Tokenizer()
         tools = schema("id", {"type": "integer"})
@@ -113,6 +120,8 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         async def updates(handle):
             yield Update(events=[event(1, content=prose), event(7)])
             yield Update(events=[event(8, tool_calls=(frame("id", "1"),))])
+            if between:
+                yield Update(events=[event(4, content=between)])
             yield Update(events=[event(7)])
             yield Update(
                 events=[
@@ -132,7 +141,8 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
                 if calls:
                     self.assertIsNotNone(update.end)
         self.assertIs(update.end.usage, usage)
-        self.assertEqual(tokens, [1, 7, 8, 7, 8 if last_closed else 9])
+        middle = [4] if between else []
+        self.assertEqual(tokens, [1, 7, 8, *middle, 7, 8 if last_closed else 9])
         return text, values
 
     async def test_only_model_eos_finishes_the_last_parallel_call(self):
@@ -153,6 +163,18 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls, [])
             self.assertIn(frame("id", "1"), visible)
             self.assertTrue(visible.endswith(frame("id", "2")))
+
+    async def test_preserve_complete_calls_and_intervening_text(self):
+        # satellitedown/qwengine#22. MLX-LM sends these as independent
+        # events, so the client can keep both the text and the calls.
+        for text in ("</think>", "</parameter>", "Next result"):
+            self.assertEqual(
+                await self.collect(FinishReason.EOS, last_closed=True, between=text),
+                (text, [1, 2]),
+            )
+            visible, calls = await self.collect(FinishReason.EOS, between=text)
+            self.assertIn(text, visible)
+            self.assertEqual(calls, [])
 
     async def test_keep_untrusted_suffixes_literal(self):
         for kwargs in ({"prose": "Example: "}, {"second": "xyz"}):
