@@ -11,7 +11,18 @@ import numpy as np
 
 
 def certify(
-    rows, shared, expert, width, credit, potential, witness, caps=None, free_start=0
+    rows,
+    shared,
+    expert,
+    width,
+    credit,
+    potential,
+    witness,
+    caps=None,
+    free_start=0,
+    *,
+    lookup=None,
+    draft_bytes=0,
 ):
     """Check a lower bound on every partition and a matching feasible witness."""
     if (
@@ -28,8 +39,16 @@ def certify(
     ):
         raise ValueError("invalid certificate")
 
-    def price(ids):
-        return max(0, shared + expert * len(ids) - credit)
+    if type(draft_bytes) is not int or draft_bytes < 0:
+        raise ValueError("invalid draft charge")
+    if draft_bytes and (lookup is None or len(lookup) != len(rows) or min(lookup) < 1):
+        raise ValueError("missing lookup coverage")
+
+    def price(ids, start, length):
+        amount = max(0, shared + expert * len(ids) - credit)
+        if draft_bytes and lookup[start] < length:
+            amount += max(0, draft_bytes - credit)
+        return amount
 
     limits = [width] * len(rows) if caps is None else [min(width, x) for x in caps]
     if len(limits) != len(rows) or min(limits) < 1:
@@ -41,14 +60,14 @@ def certify(
         ids = set()
         for j in range(i + 1, min(len(rows), i + limits[i]) + 1):
             ids.update(rows[j - 1])
-            if potential[j] - potential[i] > price(ids):
+            if potential[j] - potential[i] > price(ids, i, j - i):
                 raise ValueError(f"invalid lower bound on [{i}, {j})")
     offset = len(rows) - sum(witness)
     total = 0
     for w in witness:
         if w > limits[offset]:
             raise ValueError("witness exceeds measured agreement")
-        total += price(set().union(*rows[offset : offset + w]))
+        total += price(set().union(*rows[offset : offset + w]), offset, w)
         offset += w
     if total != potential[-1]:
         raise ValueError("witness does not attain lower bound")
@@ -78,7 +97,9 @@ def committed(routes, rounds):
     return kept
 
 
-def check(proof, inventory, routes, proposals=None):
+def check(proof, inventory, routes, proposals=None, *, draft_bytes=0):
+    if proof.get("draft_bytes", 0) != draft_bytes or (draft_bytes and not proposals):
+        raise ValueError("wrong drafter cost model")
     if proof["routes_sha256"] != hashlib.sha256(routes.read_bytes()).hexdigest():
         raise ValueError("wrong trace file")
     shared = sum(inventory["dense"].values())
@@ -86,6 +107,7 @@ def check(proof, inventory, routes, proposals=None):
     if shared <= 0 or expert <= 0 or shared + 320 * expert != inventory["one_row"]:
         raise ValueError("invalid inventory")
     limits = {}
+    lookup = {}
     digest = hashlib.sha256(proposals.read_bytes()).hexdigest() if proposals else None
     if digest != proof.get("proposals_sha256"):
         raise ValueError("wrong proposal file")
@@ -117,6 +139,7 @@ def check(proof, inventory, routes, proposals=None):
                         caps[i] = max(n, caps[i])
                         i += n
                     limits[case] = caps
+                    lookup[case] = p[:, -1].tolist()
     if not cases or any(len(rows) != 384 for rows in cases.values()):
         raise ValueError("missing tokens")
     costs = defaultdict(dict)
@@ -137,6 +160,8 @@ def check(proof, inventory, routes, proposals=None):
             p["witness"],
             limits.get(case),
             proof.get("free_start", 0),
+            lookup=lookup.get(case),
+            draft_bytes=draft_bytes,
         )
     if not seen or len(seen) != len(costs) * len(cases):
         raise ValueError("incomplete proof")
@@ -150,6 +175,7 @@ if __name__ == "__main__":
     cli.add_argument("routes", type=Path)
     cli.add_argument("--proposals", type=Path)
     cli.add_argument("--gb-s", type=float, default=546)
+    cli.add_argument("--draft-bytes", type=int, default=0)
     args = cli.parse_args()
     proof = json.loads(args.certificate.read_text())
     costs = check(
@@ -157,6 +183,7 @@ if __name__ == "__main__":
         json.loads(args.inventory.read_text()),
         args.routes,
         args.proposals,
+        draft_bytes=args.draft_bytes,
     )
 
     def upper(count, size):

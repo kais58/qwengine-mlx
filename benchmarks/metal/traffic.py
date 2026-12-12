@@ -3,7 +3,8 @@
 This is a bound in an explicit model, not a bound on all inference algorithms.
 The trace fixes layer routes. A pass streams every shared tensor and each
 distinct selected expert once, even when reused by multiple rows in that pass.
-Draft work, state, outputs, rejected suffixes and compute are free.
+State, outputs, rejected suffixes and compute are free. Optionally count
+one drafter weight pass when a block needs a neural forecast.
 """
 
 import argparse
@@ -103,6 +104,8 @@ def optimum(
     certificate=None,
     caps=None,
     free_start=0,
+    lookup=None,
+    draft_bytes=0,
 ):
     """Return exact minimum bytes and one optimal partition (no padded rounds).
 
@@ -112,7 +115,7 @@ def optimum(
     For streaming, any prefix of up to free_start rows may cost zero, even
     if the measured predictors couldn't have produced it in one round.
     """
-    if width < 1 or min(shared, expert, credit) < 0:
+    if width < 1 or min(shared, expert, credit, draft_bytes) < 0:
         raise ValueError("invalid cost model")
     if not 0 <= free_start < len(routes):
         raise ValueError("invalid free prefix length")
@@ -120,6 +123,13 @@ def optimum(
         if len(caps) != len(routes) or min(caps) < 1:
             raise ValueError("missing agreement lengths")
         width = min(width, max(caps))
+    if draft_bytes and (
+        lookup is None or len(lookup) != len(routes) or min(lookup) < 1
+    ):
+        raise ValueError("missing free lookup lengths")
+    # The draft and target run in succession. Allow each a full independent
+    # cache credit, even for the head they share.
+    fee = max(0, draft_bytes - credit)
     cost, previous = [0] * (free_start + 1), [-1] * (free_start + 1)
     for j in range(free_start + 1, len(routes) + 1):
         union = 0
@@ -129,6 +139,8 @@ def optimum(
             if caps is not None and j - i > caps[i]:
                 continue
             candidate = cost[i] + max(0, shared + expert * union.bit_count() - credit)
+            if fee and j - i > lookup[i]:
+                candidate += fee
             if best is None or candidate < best:
                 best, split = candidate, i
         cost.append(best)
@@ -211,6 +223,7 @@ def analyze(
     certificates=None,
     proposals=None,
     free_start=0,
+    draft_bytes=0,
 ):
     shared = sum(sizes["dense"].values())
     expert = sizes["expert"]
@@ -218,6 +231,8 @@ def analyze(
     if gb_s <= 0 or not evaluations:
         raise ValueError("need positive bandwidth and at least one trace")
     limits = {}
+    if draft_bytes and proposals is None:
+        raise ValueError("neural cost requires a proposal table")
     if proposals is not None:
         if set(proposals) != set(evaluations):
             raise ValueError("proposals do not cover the trace")
@@ -233,7 +248,7 @@ def analyze(
                 rows[k], prefix, total = schedule(
                     bits, rounds, shared, expert, credit * 1024**2
                 )
-                if not free_start:
+                if not free_start and not draft_bytes:
                     actual[k] = dict(
                         rounds=len(rounds),
                         scored=len(bits),
@@ -273,6 +288,8 @@ def analyze(
                     certificate=proof,
                     caps=limits.get(case),
                     free_start=free_start,
+                    lookup=proposals[case][:, -1].tolist() if draft_bytes else None,
+                    draft_bytes=draft_bytes,
                 )
                 count = len(route) - bool(free_start)
                 per_case[case] = dict(
@@ -293,6 +310,7 @@ def analyze(
         "weights": sizes,
         "GB_s": gb_s,
         "free_start": free_start,
+        "draft_bytes": draft_bytes,
         "constrained_by_proposals": bool(limits),
         "credit_MiB_per_block": result,
     }
@@ -311,6 +329,12 @@ if __name__ == "__main__":
         "--certificate", type=Path, help="write independently checkable byte bounds"
     )
     cli.add_argument("--gb-s", type=float, default=546)
+    cli.add_argument(
+        "--draft-bytes",
+        type=int,
+        default=0,
+        help="dense weights of a separate neural proposal pass",
+    )
     cli.add_argument(
         "--free-start",
         type=int,
@@ -346,6 +370,7 @@ if __name__ == "__main__":
                 certificates=proofs,
                 proposals=proposals,
                 free_start=args.free_start,
+                draft_bytes=args.draft_bytes,
             )
         if args.certificate:
             proof = dict(
@@ -353,6 +378,8 @@ if __name__ == "__main__":
                 free_start=args.free_start,
                 bounds=proofs,
             )
+            if args.draft_bytes:
+                proof["draft_bytes"] = args.draft_bytes
             if args.proposals:
                 proof["proposals_sha256"] = hashlib.sha256(
                     args.proposals.read_bytes()
@@ -361,7 +388,7 @@ if __name__ == "__main__":
                 json.dump(proof, f, separators=(",", ":"))
                 f.write("\n")
         print(json.dumps(results, indent=2))
-    elif args.certificate or args.proposals:
-        cli.error("--certificate and --proposals require --routes")
+    elif args.certificate or args.proposals or args.draft_bytes:
+        cli.error("--certificate, --draft-bytes and --proposals require --routes")
     else:
         print(json.dumps(sizes, indent=2))

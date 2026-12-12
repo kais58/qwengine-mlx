@@ -85,6 +85,46 @@ class TrafficTests(unittest.TestCase):
                 certify(expert_sets, 15, 2, 8, 3, **proof, caps=caps), best
             )
 
+    def test_separate_neural_pass_matches_enumeration(self):
+        rng = random.Random(108)
+        for n in range(1, 10):
+            rows = [rng.getrandbits(10) for _ in range(n)]
+            expert_sets = [{b for b in range(10) if row & (1 << b)} for row in rows]
+            lookup = [rng.randint(1, min(n - i, 3)) for i in range(n)]
+            caps = [rng.randint(low, n - i) for i, low in enumerate(lookup)]
+            for credit in (0, 3, 11, 50):
+                trials = []
+                for partition in partitions(n, 6):
+                    start, extra = 0, 0
+                    for width in partition:
+                        if width > caps[start]:
+                            break
+                        if width > lookup[start]:
+                            extra += max(0, 11 - credit)
+                        start += width
+                    else:
+                        trials.append(cost(rows, partition, 15, 2, credit) + extra)
+                options = dict(caps=caps, lookup=lookup, draft_bytes=11)
+                proof = {}
+                amount, _ = optimum(
+                    rows, 15, 2, 6, credit, certificate=proof, **options
+                )
+                self.assertEqual(amount, min(trials))
+                self.assertEqual(
+                    certify(expert_sets, 15, 2, 6, credit, **proof, **options), amount
+                )
+
+    def test_neural_cost_cannot_be_added_to_a_free_lookup(self):
+        proof = {}
+        result, _ = optimum(
+            [1, 2], 20, 2, 2, 3, certificate=proof, lookup=[1, 1], draft_bytes=9
+        )
+        self.assertEqual(result, 27)
+        with self.assertRaisesRegex(ValueError, "lower bound"):
+            certify([{0}, {1}], 20, 2, 2, 3, **proof, lookup=[2, 1], draft_bytes=9)
+        with self.assertRaisesRegex(ValueError, "lookup"):
+            optimum([1, 2], 20, 2, 2, 3, draft_bytes=9)
+
     def test_oracle_cannot_step_past_a_correction(self):
         rows = [{1}, {2}, {3}, {4}]
         caps = [1, 3, 1, 1]

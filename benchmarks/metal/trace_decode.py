@@ -22,10 +22,40 @@ from qwengine_mlx.speculative import VerifiedRow
 from suite import PROMPTS, msg
 
 
+def draft_weights(drafter):
+    """Minimum packed dense payload per full-vocabulary DFlash2 pass.
+
+    Ignore the selector, normalization, embeddings and convolution base
+    kernels. Count K/V once, even though context projection also uses a
+    separately packed copy. The head is shared with the target.
+    """
+
+    def packed(group, expected):
+        (weight, scale, bias), bits = group
+        if (
+            bits != expected
+            or weight.dtype != mx.uint32
+            or scale.dtype != mx.bfloat16
+            or bias.dtype != mx.bfloat16
+            or scale.shape != bias.shape
+            or weight.size * 32 != scale.size * bits * 64
+        ):
+            raise ValueError("unexpected draft representation")
+        return weight.nbytes + scale.nbytes + bias.nbytes
+
+    names = ("qkv", "out", "up", "down", "attention_conv", "mlp_conv")
+    return dict(
+        q8=packed(drafter.fc, 8)
+        + sum(packed(layer[name], 8) for layer in drafter.blocks for name in names),
+        q4=packed(drafter.head, 4),
+    )
+
+
 class Recorder:
     def __init__(self, drafter=None):
         self.recording = False
         self.counts = []
+        self.lookups = []
         self.drafter = drafter
         self.parts = []
 
@@ -37,6 +67,8 @@ class Recorder:
                     self.parts.append(row.features)
                 result = method(row, *args, **kwargs)
                 count = len(result) if isinstance(result, list) else 1
+                if method.__name__ == "_block" and args[2]:
+                    self.lookups.append((args[0], count))
                 self.counts.append(count)
                 if self.drafter:
                     features = self.drafter.features(count)
@@ -229,6 +261,7 @@ async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=Fal
     traces = {}
     recorded = []
     activations = {}
+    lookups = {}
     rec = Recorder(drafter if proposals else None) if draft else None
     await engine.start()
     try:
@@ -252,6 +285,7 @@ async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=Fal
                     if rec:
                         rec.counts.clear()
                         rec.parts.clear()
+                        rec.lookups.clear()
                     request = from_messages(
                         tokenizer,
                         msg(PROMPTS[kind]),
@@ -277,6 +311,7 @@ async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=Fal
                     if audit or proposals:
                         recorded.append((key, request, tokens))
                     if proposals:
+                        lookups[key] = rec.lookups.copy()
                         activations[key] = mx.concatenate(rec.parts)
                         mx.eval(activations[key])
                     if rec:
@@ -317,6 +352,10 @@ async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=Fal
                                 prompt_tokens=len(request.tokens),
                                 rounds=len(widths),
                                 rows=sum(widths),
+                                lookups=lookups.get(key, []),
+                                draft_weights=draft_weights(drafter)
+                                if proposals
+                                else None,
                             )
                         ),
                         flush=True,
@@ -334,6 +373,10 @@ async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=Fal
         caps = {}
         for key, request, tokens in recorded:
             caps[key] = forecast_caps(drafter, request, tokens, activations.pop(key))
+            # A learned patch may outlast every verbatim prompt substring.
+            # Give it the same free coverage at its observed position.
+            for start, kept in lookups[key]:
+                caps[key][start, -1] = max(kept, int(caps[key][start, -1]))
             print(
                 json.dumps(dict(proposals=key, prefixes=len(tokens), widths=7)),
                 flush=True,
