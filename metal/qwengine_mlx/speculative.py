@@ -261,6 +261,10 @@ class VerifiedRow:
         self.draft_width = draft_width
         self.kv = [None] * 5
         self.recent = deque(maxlen=16)
+        self.retry_at = None
+        self.retry_delay = 0
+        self.last_probe = 0
+        self.tail = deque(maxlen=128)
         self.features = None
         if drafter:
             self.features = getattr(self.cache, "draft_tail", None)
@@ -316,6 +320,9 @@ class VerifiedRow:
     def _single(self, token, i):
         result = self._choose(self.model(token.reshape(1, 1), cache=self.cache)[0], i)
         mx.async_eval(result)
+        # Record each submitted input exactly once, including a lookahead
+        # that may be delivered on a later call.
+        self._capture(i, 1)
         return result
 
     def _ordinary(self, i, room, can_pipeline):
@@ -330,8 +337,12 @@ class VerifiedRow:
                 self.pending = self._single(current, i + 1)
             return [current.item()]
 
-    def _capture(self, count):
+    def _capture(self, i, count):
         if not self.drafter:
+            return
+        if self.retry_at is not None:
+            if i + count > self.retry_at - self.tail.maxlen:
+                self.tail.append(self.drafter.features(count)[-self.tail.maxlen :])
             return
         part = self.drafter.features(count)
         self.features = (
@@ -339,6 +350,36 @@ class VerifiedRow:
             if self.features is None
             else mx.concatenate([self.features, part])[-2048:]
         )
+
+    def _pause(self, i):
+        """A difficult passage needn't disable drafting the rest of a file."""
+        self.features = self.kv = None
+        limit = self.generation.max_tokens
+        if self.sampler is None and limit > 512:
+            # Back off after repeated short probes. If even the beginning
+            # was unpredictable, retry only after the reasoning budget.
+            self.retry_delay = (
+                192
+                if not self.retry_delay or i - self.last_probe > 192
+                else min(1024, 2 * self.retry_delay)
+            )
+            retry = i + self.retry_delay if i >= 96 else limit
+            if self.budget is not None and i < self.budget:
+                retry = min(retry, self.budget + 1)
+            if retry + 192 < limit:
+                self.retry_at = retry
+                return
+        self.drafter = self.supplement = None
+
+    def _resume(self, i):
+        # Never bridge a gap with stale K/V. The tail ends immediately
+        # before the current anchor and is projected at its true offset.
+        self.kv = [None] * 5
+        self.features = mx.concatenate(list(self.tail))[-self.tail.maxlen :]
+        self.tail.clear()
+        self.recent.clear()
+        self.retry_at = None
+        self.last_probe = i
 
     def _block(self, i, room, lookup):
         width = 1 + len(lookup) if lookup else min(room, self.draft_width)
@@ -366,7 +407,7 @@ class VerifiedRow:
             predicted = chosen.tolist()
             count = accepted_count(lookup or proposal.tolist(), predicted, self.eos)
             self.verify.commit(count)
-        self._capture(count)
+        self._capture(i, count)
         if not lookup:
             self.recent.append(count)
             if (
@@ -374,15 +415,14 @@ class VerifiedRow:
                 and sum(self.recent) < 40
                 and (self.budget is None or i > self.budget or i + 64 < self.budget)
             ):
-                self.drafter = None
-                self.features = None
-                self.kv = None
-                self.supplement = None
+                self._pause(i)
         return predicted[:count]
 
     def advance(self):
         i = len(self.tokens) - self.start
         room = self.generation.max_tokens - i
+        if self.retry_at is not None and i >= self.retry_at:
+            self._resume(i)
         if i == self.budget:
             self.recent.clear()
         if self.budget is not None and i <= self.budget:
@@ -390,7 +430,8 @@ class VerifiedRow:
         lookup = []
         if self.lookup and i > 0 and room > 1:
             lookup = self.lookup.propose(self.tokens, room)
-        block = i > 0 and room >= 2 and (lookup or self.drafter)
+        drafting = self.drafter is not None and self.retry_at is None
+        block = i > 0 and room >= 2 and (lookup or drafting)
         if block and self.pending is None:
             out = self._block(i, room, lookup)
             if lookup:
@@ -398,8 +439,11 @@ class VerifiedRow:
         else:
             if self.lookup:
                 self.lookup.continuation = None
-            out = self._ordinary(i, room, not self.drafter and not block)
-            self._capture(1)
+            # Drain the last pending prediction before a draft restart.
+            pipeline = self.drafter is None or (
+                self.retry_at is not None and i + 1 < self.retry_at
+            )
+            out = self._ordinary(i, room, pipeline and not block)
         self.tokens.extend(out)
         return out
 

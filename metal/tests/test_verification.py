@@ -367,6 +367,60 @@ class VerificationTests(unittest.TestCase):
         cache, tokens = row.checkpoint()
         self.assertCacheClose(cache, self.prefill(tokens))
 
+    def test_draft_restart_drains_lookahead_and_keeps_exactly_the_last_inputs(self):
+        prefix = list(range(9))
+        gen = SimpleNamespace(
+            request=SimpleNamespace(tokens=prefix, text_state="text"),
+            prompt_cache=self.prefill(prefix[:-1]),
+            max_tokens=2048,
+            eos_token_ids=frozenset(),
+            num_computed=0,
+        )
+        seen = []
+        draft = SimpleNamespace(
+            supplement=lambda tokens: None,
+            features=lambda n: mx.array(seen[-n:])[:, None],
+        )
+
+        def model(ids, *, cache):
+            # The first input to the pipeline is the last committed token.
+            seen.append(ids.item())
+            return (mx.arange(256) == (seen[-1] + 1) % 256)[None, None, :]
+
+        row = VerifiedRow(self.model, gen, None, {}, draft, 0, 8)
+        row.model = model
+        row.tokens.extend(range(98))
+        row._pause(97)
+        self.assertEqual(row.retry_at, 289)
+        for i in range(98, 289):
+            self.assertEqual(row.advance(), [i % 256])
+        self.assertIsNone(row.pending)
+        row._block = Mock(return_value=[12])
+        row.advance()
+        row._block.assert_called_once_with(289, 1759, [])
+        self.assertEqual(
+            row.features[:, 0].tolist(), [i % 256 for i in range(160, 288)]
+        )
+        self.assertEqual(row.kv, [None] * 5)
+        self.assertFalse(row.tail)
+        row._pause(323)
+        self.assertEqual(row.retry_at, 323 + 384)
+
+    def test_early_misses_retry_only_for_the_answer_after_thinking(self):
+        for budget, retry in ((None, None), (2048, 2049)):
+            gen = SimpleNamespace(
+                request=SimpleNamespace(tokens=[3, 9], text_state="text"),
+                prompt_cache=[],
+                max_tokens=8192,
+                eos_token_ids=frozenset(),
+                num_computed=0,
+            )
+            row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, 8)
+            row.budget = budget
+            row._pause(47)
+            self.assertEqual(row.retry_at, retry)
+            self.assertEqual(row.drafter is None, budget is None)
+
     def test_prompt_only_lookahead_stops_at_reasoning_budget(self):
         prefix = list(range(17))
         for budget in (1, 2, 7):
