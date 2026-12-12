@@ -488,6 +488,20 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(row.retry_at, retry)
             self.assertEqual(row.drafter is None, not helped)
 
+    def test_matching_greedy_preserves_ties_created_by_bf16_normalization(self):
+        logits = mx.array([[0.1, 0.101, 0], [0, 0, 1]], dtype=mx.bfloat16)
+        row = SimpleNamespace(
+            budget=None, sampler=None, verify=SimpleNamespace(match_greedy=True)
+        )
+        expected = [
+            mx.argmax(x - mx.logsumexp(x, axis=-1, keepdims=True)).item()
+            for x in logits
+        ]
+        self.assertEqual(expected, [0, 2])
+        self.assertEqual(VerifiedRow._choose(row, logits, 0).tolist(), expected)
+        row.verify.match_greedy = False
+        self.assertEqual(VerifiedRow._choose(row, logits, 0).tolist(), [1, 2])
+
     def test_greedy_intro_can_recover_before_neural_pause(self):
         gen = SimpleNamespace(
             request=SimpleNamespace(tokens=[3, 9], text_state="text"),

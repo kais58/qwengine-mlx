@@ -351,13 +351,17 @@ class VerifiedRow:
                 logits = process(mx.array(self.tokens), logits)
             elif i > self.budget:
                 logits[..., self.tokenizer.think_start_id] = -float("inf")
-        if self.sampler is None:
+        if self.sampler is None and not self.verify.match_greedy:
             return mx.argmax(logits, axis=-1).astype(mx.int32)
+        # The pinned MLX-LM worker normalizes before greedy sampling too.
+        # Subtraction in BF16 can turn two unequal logits into a tie.
+        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        if self.sampler is None:
+            return mx.argmax(logprobs, axis=-1).astype(mx.int32)
         # Draw independently from the target at every proposed prefix. Only
         # consume draws up to and including the first mismatch. Each consumed
         # draw therefore conditioned on the actual prefix. No draft scores
         # enter the distribution and no rejected draw affects acceptance.
-        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
         return self.sampler(logprobs).astype(mx.int32)
 
     def _single(self, token, i):
