@@ -301,6 +301,7 @@ class VerifiedRow:
         # A short introduction can be a poor predictor of the code that
         # follows it. Give the cheaper 8-row greedy path four extra attempts
         # to reach the same 40-token minimum. No extra GPU fence is needed.
+        self.adaptive = match and sampler is None and draft_width == 8
         patient = sampler is None and draft_width == 8 and not match
         self.recent = deque(maxlen=20 if patient else 16)
         self.retry_at = None
@@ -442,10 +443,11 @@ class VerifiedRow:
                     len(self.tokens) - 1,
                     width,
                     self.supplement,
+                    adaptive=self.adaptive,
                 )
                 self.features = None
             ids = mx.concatenate([mx.array([anchor]), proposal.astype(mx.int32)])
-            if not lookup:
+            if not lookup and not self.adaptive:
                 # Overlap the draft GPU pass with construction of the target graph.
                 mx.async_eval(ids)
             logits = self.verify(ids[None], self.cache)
@@ -456,21 +458,33 @@ class VerifiedRow:
             self.verify.commit(count)
         self._capture(i, count)
         if not lookup:
-            self._observe_draft(i, count)
+            self._observe_draft(i, count, len(proposal) + 1)
         return predicted[:count]
 
-    def _observe_draft(self, i, count):
-        self.recent.append(count)
-        if len(self.recent) < self.recent.maxlen:
-            return
-        # On M4 Max a neural pass takes about three serial steps.
-        # Require a full profitable window before enabling retries.
-        kept = sum(self.recent)
-        if kept >= 3 * len(self.recent):
-            self.draft_helped = True
-        if kept < 40 and (
-            self.budget is None or i > self.budget or i + 64 < self.budget
-        ):
+    def _observe_draft(self, i, count, width):
+        if self.adaptive:
+            # For the exact profile, compare the cost of the rows actually
+            # checked with ordinary pipelined steps. Approximate M4 Max ms.
+            self.recent.append(13 + 2 * width - 8 * count)
+            if len(self.recent) < 8:
+                return
+            full = len(self.recent) == self.recent.maxlen
+            excess = sum(self.recent)
+            if full and excess <= 0:
+                self.draft_helped = True
+            # Allow about eight serial steps of slack. A short introduction
+            # can be much harder to predict than the code that follows it.
+            pause = excess >= 64
+        else:
+            self.recent.append(count)
+            if len(self.recent) < self.recent.maxlen:
+                return
+            # A full profitable window enables later retries.
+            kept = sum(self.recent)
+            if kept >= 3 * len(self.recent):
+                self.draft_helped = True
+            pause = kept < 40
+        if pause and (self.budget is None or i > self.budget or i + 64 < self.budget):
             self._pause(i)
 
     def advance(self):

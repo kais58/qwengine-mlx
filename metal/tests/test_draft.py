@@ -4,7 +4,7 @@ import unittest
 
 import mlx.core as mx
 
-from qwengine_mlx.draft import _candidates, _select_chain, _top_keys
+from qwengine_mlx.draft import _candidates, _proposal_length, _select_chain, _top_keys
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
@@ -55,6 +55,23 @@ class DraftTests(unittest.TestCase):
                     _top_keys(logits), mapping, pred, succ, controls, 371
                 )
                 self.assertEqual(got.tolist(), mx.stack(expected).tolist())
+
+    def test_adaptive_offers_only_a_prefix_of_the_same_chain(self):
+        pred = mx.zeros((32, 256), mx.bfloat16)
+        inputs = mx.zeros((7, 256), mx.bfloat16)
+        mapping = mx.arange(32)
+        for confident in range(8):
+            scores = mx.zeros((7, 32), mx.bfloat16)
+            if confident:
+                scores[:confident, 3] = 50
+            args = (_top_keys(scores), mapping, pred, pred, inputs, 0)
+            all_ids = _select_chain(*args).tolist()
+            prefix = _select_chain(*args, adaptive=True).tolist()
+            n = 7 if confident == 6 else max(1, confident)
+            self.assertEqual(prefix, all_ids[:n])
+        self.assertEqual(_proposal_length([1.0] * 6), 5)
+        self.assertEqual(_proposal_length([0.8] * 7), 2)
+        self.assertEqual(_proposal_length([0.1] * 7), 1)
 
     def test_large_shortlists_preserve_original_ties_and_token_map(self):
         mx.random.seed(2027)

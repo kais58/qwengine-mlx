@@ -34,9 +34,15 @@ for (uint i = 0; i < length; ++i) {
         float value = lane < 16 ? score[lane] : -INFINITY;
         float best = simd_max(value);
         uint first = simd_min(value == best ? lane : 32u);
+        // The winning softmax share is a scheduling hint only. Neither
+        // candidate choice nor target acceptance uses this probability.
+        float confidence = 0;
+        if constexpr (ADAPTIVE)
+            confidence = 1.0f / simd_sum(fast::exp((value - best) / 0.75f));
         if (!lane) {
             prev = ids[first];
             out[i] = prev;
+            if constexpr (ADAPTIVE) prob[i] = confidence;
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);

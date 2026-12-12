@@ -157,18 +157,39 @@ def _candidates(logits, mapping):
     return keys - offsets, mapping[slots].reshape(-1)
 
 
-def _select_chain(keys, mapping, pred, succ, g, anchor):
-    return kernel(
+def _proposal_length(confidences):
+    """Stop after the last likely prefix, always offering at least one token."""
+    mass = 1.0
+    n = 0
+    for confidence in confidences:
+        mass *= confidence
+        if mass < 0.55:
+            break
+        n += 1
+    # On M4 Max the exact seven-row projection is slower than eight.
+    # With room for just seven rows, stop at six including the anchor.
+    if n == 6:
+        return 7 if len(confidences) == 7 else 5
+    return max(n, 1)
+
+
+def _select_chain(keys, mapping, pred, succ, g, anchor, *, adaptive=False):
+    choices, prob = kernel(
         "draft_select",
         ("keys", "mapping", "pred", "succ", "g", "anchor", "length"),
-        "out",
+        ("out", "prob"),
     )(
         inputs=[keys, mapping, pred, succ, g, anchor, len(keys)],
+        template=[("ADAPTIVE", adaptive)],
         grid=(512, 1, 1),
         threadgroup=(512, 1, 1),
-        output_shapes=[(len(keys),)],
-        output_dtypes=[mx.int32],
-    )[0]
+        output_shapes=[(len(keys),), (len(keys) if adaptive else 1,)],
+        output_dtypes=[mx.int32, mx.float32],
+    )
+    if adaptive:
+        mx.eval(choices, prob)
+        return choices[: _proposal_length(prob.tolist())]
+    return choices
 
 
 @mx.compile
@@ -311,7 +332,7 @@ class Drafter:
         ids = mx.array(extra)
         return mx.concatenate([self.map, ids]), self._head(ids)
 
-    def _select(self, hidden, anchor, supplement):
+    def _select(self, hidden, anchor, supplement, *, adaptive=False):
         logits = _proj(hidden, self.head)
         token_map = self.map
         if supplement is not None:
@@ -331,6 +352,7 @@ class Drafter:
                 self.succ,
                 _proj(hidden, self.project),
                 anchor,
+                adaptive=adaptive,
             )
         logits = logits.astype(mx.float32)
         top = mx.argpartition(-logits, 15, axis=-1)[:, :16]
@@ -348,7 +370,9 @@ class Drafter:
             ids.append(previous)
         return mx.stack(ids)
 
-    def propose(self, history, anchor, features, pos, width, supplement=None):
+    def propose(
+        self, history, anchor, features, pos, width, supplement=None, *, adaptive=False
+    ):
         count = features.shape[0]
         context = _norm(_proj(features, self.fc), self.hidden_norm)
         kv = _proj(context, self.kv).reshape(count, 5, 2, 2, 128)
@@ -396,4 +420,6 @@ class Drafter:
             gate, up = mx.split(_proj(h, layer["up"]), 2, axis=-1)
             y = _proj(swiglu(gate, up), layer["down"])
             x = x + _conv(y, projection, base, 1)
-        return self._select(_norm(x[1:], self.norm), anchor, supplement)
+        return self._select(
+            _norm(x[1:], self.norm), anchor, supplement, adaptive=adaptive
+        )

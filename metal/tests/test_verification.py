@@ -521,20 +521,50 @@ class VerificationTests(unittest.TestCase):
             row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, width, sampler)
             row._pause = Mock()
             for i in range(window - 1):
-                row._observe_draft(i, 1)
+                row._observe_draft(i, 1, width)
             row._pause.assert_not_called()
-            row._observe_draft(window - 1, 1)
+            row._observe_draft(window - 1, 1, width)
             row._pause.assert_called_once_with(window - 1)
 
         row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, 8)
         for i in range(16):
-            row._observe_draft(i, 2)
+            row._observe_draft(i, 2, 8)
         for i in range(16, 20):
-            row._observe_draft(i, 6)
+            row._observe_draft(i, 6, 8)
         self.assertFalse(row.draft_helped)
         self.assertIsNotNone(row.drafter)
-        row._observe_draft(20, 8)
+        row._observe_draft(20, 8, 8)
         self.assertTrue(row.draft_helped)
+
+    def test_exact_mode_accounts_for_variable_widths(self):
+        gen = SimpleNamespace(
+            request=SimpleNamespace(
+                tokens=[3, 9],
+                text_state="text",
+                params=GenerationParams(temperature=0, match_greedy=True),
+            ),
+            prompt_cache=[],
+            max_tokens=8192,
+            eos_token_ids=frozenset(),
+            num_computed=0,
+        )
+        row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, 8)
+        row._pause = Mock()
+        self.assertTrue(row.adaptive)
+        # Keeping two outputs on narrow steps is cheaper than keeping the
+        # same two on a full eight-row pass.
+        for i in range(16):
+            row._observe_draft(2 * i, 2, 2)
+        row._pause.assert_not_called()
+        self.assertFalse(row.draft_helped)
+        for i in range(4):
+            row._observe_draft(32 + 2 * i, 2, 8)
+        row._pause.assert_called_once_with(38)
+        row.recent.clear()
+        for i in range(16):
+            row._observe_draft(40 + 4 * i, 4, 6)
+        self.assertTrue(row.draft_helped)
+        row._pause.assert_called_once_with(38)
 
     def test_prompt_only_lookahead_stops_at_reasoning_budget(self):
         prefix = list(range(17))
@@ -596,8 +626,8 @@ class VerificationTests(unittest.TestCase):
         draft = SimpleNamespace(
             supplement=lambda tokens: None,
             features=lambda count: mx.zeros((count, 1)),
-            propose=lambda kv, anchor, features, pos, width, supp: mx.full(
-                (width - 1,), 17
+            propose=lambda kv, anchor, features, pos, width, supp, *, adaptive=False: (
+                mx.full((width - 1,), 17)
             ),
         )
         queue = SpeculativeDecoding(Mock(), self.model, tokenizer, {}, draft, 0, 8)
