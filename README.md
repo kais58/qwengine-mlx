@@ -1,4 +1,4 @@
-# qwengine for Apple Silicon
+# qwengine-mlx for Apple Silicon
 
 Run Qwen4-35B-A3B locally on a Mac Studio through the terminal or an OpenAI-compatible HTTP endpoint. The Mac backend uses a 4-bit MLX checkpoint. Metal kernels port qwengine’s per-layer n-gram embedding lookup and four-stream gated residual mixing. MLX-LM handles the quantized projections, Gated DeltaNet, sparse attention, mixture of experts, tokenization and generation.
 
@@ -7,8 +7,8 @@ Run Qwen4-35B-A3B locally on a Mac Studio through the terminal or an OpenAI-comp
 Use an arm64 Python 3.11 or newer with pip and Git. The first run downloads approximately 32 GB into the Hugging Face cache. Each subsequent run reuses those weights.
 
 ```bash
-git clone https://github.com/kais58/qwengine.git
-cd qwengine
+git clone https://github.com/kais58/qwengine-mlx.git
+cd qwengine-mlx
 bash setup.sh
 .venv/bin/qwengine-cli --chat
 ```
@@ -74,7 +74,7 @@ Both commands accept `--model-dir /path/to/checkpoint` for a local copy of the [
 
 Run the Metal numerical checks with `.venv/bin/python -m unittest discover -s metal/tests -v`. They exercise both prompt and single-token hash addressing, EOS boundaries, multiple batch rows, and residual mixing in BF16 and FP32.
 
-The original [two-Spark engine](https://github.com/totally-tim/qwengine) and its results follow.
+The original [two-Spark engine](https://github.com/totally-tim/qwengine-dual-sparks) and its results follow.
 
 ## qwengine for two DGX Sparks
 

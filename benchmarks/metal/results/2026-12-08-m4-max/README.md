@@ -2,7 +2,7 @@
 
 Measured 8 December 2026 on one 40-core Apple GPU, macOS 27.2.1, Python 3.12.14, MLX 0.32.5, MLX-LM at `7b35ab571`, and the Metal port at `ce5961c`. The checkpoint is `mlx-community/Qwen4-35B-A3B-4bit-text` revision `a273992`. Another model service shared the Studio. The client sent greedy requests over loopback directly to the Metal worker.
 
-The comparison uses the published two-DGX-Spark qwengine numbers. The Spark run used two 128 GB GB10 machines, tensor parallelism, NVFP4 weights and DFlash2. We recreated the workload descriptions with synthetic prompts and one run per case or wave. Prompt text, tokenization, precision, draft decoding and memory capacity differ. [Upstream measurements and SGLang baseline](https://github.com/totally-tim/qwengine/blob/568aa0ff2a5ef2f657e7cb37a0e37305626577df/README.md#measured-results)
+The comparison uses the published two-DGX-Spark qwengine numbers. The Spark run used two 128 GB GB10 machines, tensor parallelism, NVFP4 weights and DFlash2. We recreated the workload descriptions with synthetic prompts and one run per case or wave. Prompt text, tokenization, precision, draft decoding and memory capacity differ. [Upstream measurements and SGLang baseline](https://github.com/totally-tim/qwengine-dual-sparks/blob/568aa0ff2a5ef2f657e7cb37a0e37305626577df/README.md#measured-results)
 
 The default prefill step was 1,024 tokens. The mixed-load retry used 256. The main tests used eight cache entries. The normal profile used GPU-resident PLE, one active decoder, a 131,072-token context and a 4 GiB prompt cache. The batched trial allowed 24 active decoders and 147,456 total tokens. The extended trial used memory-mapped PLE, one active decoder, a 278,528-token context and an 8 GiB prompt cache.
 

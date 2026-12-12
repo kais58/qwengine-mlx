@@ -190,7 +190,7 @@ update_installer() {
   top="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" || top=""
   if [[ -z "$top" || ! "$top" -ef "$ROOT" ]]; then
     echo "This folder is not a git clone of qwengine, so it cannot update itself." >&2
-    echo "Clone https://github.com/satellitedown/qwengine and install from it." >&2
+    echo "Clone https://github.com/kais58/qwengine-mlx and install from it." >&2
     return 1
   fi
   before="$(git -C "$ROOT" rev-parse HEAD)" || return 1

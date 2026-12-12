@@ -1,6 +1,6 @@
 # Mac Studio equivalents for the remaining DGX benchmarks
 
-One 64 GiB M4 Max Mac Studio ran the 4-bit Qwen4-35B-A3B text checkpoint with MLX 0.32.5. The corpus test used the ordinary 131,072-token GPU-resident worker. A temporary six-request worker used the same weights and scheduler for the JSON and tool tests. All prompts were synthetic, temperature was zero, and each listed trial ran once. The checkpoint, precision and decoding engine differ from the two-Spark setup. [DGX benchmark and hardware](https://github.com/totally-tim/qwengine/blob/568aa0ff2a5ef2f657e7cb37a0e37305626577df/README.md#measured-results)
+One 64 GiB M4 Max Mac Studio ran the 4-bit Qwen4-35B-A3B text checkpoint with MLX 0.32.5. The corpus test used the ordinary 131,072-token GPU-resident worker. A temporary six-request worker used the same weights and scheduler for the JSON and tool tests. All prompts were synthetic, temperature was zero, and each listed trial ran once. The checkpoint, precision and decoding engine differ from the two-Spark setup. [DGX benchmark and hardware](https://github.com/totally-tim/qwengine-dual-sparks/blob/568aa0ff2a5ef2f657e7cb37a0e37305626577df/README.md#measured-results)
 
 ## Retrieval over 1,026,196 source tokens
 

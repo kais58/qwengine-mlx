@@ -2,7 +2,7 @@
 
 Median generation speed rose from **83.1 to 102.4 tokens/s (+23.2%)** over 18 streamed 384-token replies. Median time for the whole request fell from 4.72 to 3.86 seconds. All 25 paired requests matched in answer text, streamed reasoning digest, completion length and finish reason.
 
-Measured on 8 December 2026 on a 64 GB Mac Studio with a 40-core M4 Max GPU, MLX 0.32.5 and MLX-LM revision `7b35ab571`. Both builds used the same `mlx-community/Qwen4-35B-A3B-4bit-text` checkpoint at `a273992`, GPU-resident PLE, a 131,072-token context, a 4 GiB prompt cache and one active decoder. A second model remained resident. The baseline was [`1709fca`](https://github.com/kais58/qwengine/commit/1709fca). The optimized server used [`50fd0fb`](https://github.com/kais58/qwengine/commit/50fd0fb).
+Measured on 8 December 2026 on a 64 GB Mac Studio with a 40-core M4 Max GPU, MLX 0.32.5 and MLX-LM revision `7b35ab571`. Both builds used the same `mlx-community/Qwen4-35B-A3B-4bit-text` checkpoint at `a273992`, GPU-resident PLE, a 131,072-token context, a 4 GiB prompt cache and one active decoder. A second model remained resident. The baseline was [`1709fca`](https://github.com/kais58/qwengine-mlx/commit/1709fca). The optimized server used [`50fd0fb`](https://github.com/kais58/qwengine-mlx/commit/50fd0fb).
 
 ## Short prompts
 
@@ -24,7 +24,7 @@ Each ledger ran once from an empty matching prefix and once immediately afterwar
 | 32,011 | 69.9 → 81.0 | 70.9 → 81.3 | 20.35 → 20.34 | 0.10 → 0.11 |
 | 127,869 | 61.4 → 59.6 | 63.9 → 63.5 | 92.24 → 91.83 | 12.64 → 13.24 |
 
-A prototype used the larger command buffers at every context length. It produced 102.0 tokens/s on the 18 short requests. At 128K, cold and warm generation measured 44.2 and 67.5 tokens/s. A separate installed-service repeat produced 48.9 and 50.2 tokens/s. One cold reply included a 875 ms gap between streamed events. These results led to using the original Metal settings above 32,768 active tokens. [Prototype revision](https://github.com/kais58/qwengine/commit/c4348ea) · [All-lengths trial](all-lengths.jsonl.gz) · [Independent repeat](all-lengths-repeat.jsonl.gz)
+A prototype used the larger command buffers at every context length. It produced 102.0 tokens/s on the 18 short requests. At 128K, cold and warm generation measured 44.2 and 67.5 tokens/s. A separate installed-service repeat produced 48.9 and 50.2 tokens/s. One cold reply included a 875 ms gap between streamed events. These results led to using the original Metal settings above 32,768 active tokens. [Prototype revision](https://github.com/kais58/qwengine-mlx/commit/c4348ea) · [All-lengths trial](all-lengths.jsonl.gz) · [Independent repeat](all-lengths-repeat.jsonl.gz)
 
 The 128K warm first-token measurement varied substantially between runs on this shared 64 GB machine. Two runs with the default Metal settings took 12.64 s and 54.57 s while reporting the same cached token count. A single pair at that length gives only a single observation of cache latency. [Default-settings repeat](default-settings-repeat.jsonl.gz)
 

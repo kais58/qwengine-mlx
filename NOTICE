@@ -28,7 +28,7 @@ attention layers, 256 GPU-resident NVFP4 routed experts per layer, FP8-E4M3
 RAM/mmap-backed PLE n-gram table, FP8-row dense weights, and MTP + prompt-lookup
 speculative decoding) loaded directly from Hugging Face safetensors directories.
 
-Modifications in this fork (totally-tim/qwengine): tensor-parallel serving across
+Modifications in this fork (totally-tim/qwengine-dual-sparks): tensor-parallel serving across
 two NVIDIA DGX Spark systems (GB10, sm_121a) over a libibverbs RoCEv2 transport,
 a paged KV cache with a radix prefix cache and continuous batching, a 1,048,576-token
 context window, DFlash2 speculative decoding at TP=2 with speculative tree
@@ -56,7 +56,7 @@ No model weights are included in this source distribution. The Qwen4-35B-A3B
 base weights and the Integral-Inference/Qwen4-35B-A3B-NVFP4 quantization
 carry their own licenses and notices.
 
-Apple Silicon modifications (kais58/qwengine): MLX backend, Metal PLE address
+Apple Silicon modifications (kais58/qwengine-mlx): MLX backend, Metal PLE address
 calculation and gated residual stream reduction, CLI and local HTTP serving.
 MLX-LM (https://github.com/ml-explore/mlx-lm) is a separately installed MIT
 licensed dependency. The Qwen4 model implementation comes from PR 2140.
