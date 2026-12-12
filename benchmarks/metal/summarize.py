@@ -81,6 +81,21 @@ def budget_check(kind, text):
     return {"prose_paragraphs_20plus_words": len(paras)}
 
 
+def correct_tool(r, city):
+    calls = r.get("tool_calls") or []
+    if len(calls) != 1 or r.get("finish") != "tool_calls" or "<tool_call>" in r["text"]:
+        return False
+    try:
+        fn = calls[0]["function"]
+        return (
+            calls[0]["type"] == "function"
+            and fn["name"] == "get_weather"
+            and json.loads(fn["arguments"]) == {"city": city}
+        )
+    except (TypeError, ValueError, KeyError):
+        return False
+
+
 def summarize(rows):
     by_case = {r["case"]: r for r in rows}
     assert len(by_case) == len(rows), "duplicate cases in the same profile"
@@ -207,21 +222,27 @@ def summarize(rows):
         for count in (1, 2, 4, 6):
             rs = subset(f"tools/{count}/")
 
-            def correct(r):
-                calls = r.get("tool_calls", [])
-                if len(calls) != 1 or calls[0]["function"]["name"] != "get_weather":
-                    return False
-                try:
-                    return json.loads(calls[0]["function"]["arguments"]) == {
-                        "city": cities[int(r["case"].split("/")[-1])]
-                    }
-                except (TypeError, ValueError):
-                    return False
-
             out["tools"][count] = {
-                "correct": sum(correct(r) for r in rs),
+                "correct": sum(
+                    correct_tool(r, cities[int(r["case"].split("/")[-1])]) for r in rs
+                ),
                 "total": len(rs),
                 "cold": sum(success(r) and cached(r) == 0 for r in rs),
+            }
+    if subset("paired-tools/"):
+        out["paired_tools"] = {}
+        for name, cities in (
+            ("tokyo", ["Tokyo"] * 6),
+            ("weather", ["Tokyo", "London", "Berlin", "Kyoto", "Lima", "Oslo"]),
+        ):
+            rs = subset(f"paired-tools/{name}/")
+            out["paired_tools"][name] = {
+                "correct": sum(
+                    correct_tool(r, cities[int(r["case"].split("/")[-1])]) for r in rs
+                ),
+                "checked_streams": sum(r.get("stream_checked", False) for r in rs),
+                "cold": sum(success(r) and cached(r) == 0 for r in rs),
+                "total": len(rs),
             }
     if subset("plain-json/"):
         rs = subset("plain-json/")

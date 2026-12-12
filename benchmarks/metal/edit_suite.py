@@ -227,6 +227,20 @@ class Edits(Run):
             self.chat(f"revision/{name}", messages, limit=4096)
         self.expected = None
 
+    def sampled_copies(self):
+        """Four independent edits at a common non-greedy setting."""
+        for detail in ("rename", "update"):
+            for seed in (126, 127):
+                messages, self.expected = edit_case(128, seed, detail)
+                self.chat(
+                    f"sampling/{detail}/128/{seed}",
+                    messages,
+                    limit=4352,
+                    temperature=0.7,
+                    top_p=0.95,
+                )
+        self.expected = None
+
     def sampling(self):
         """Smoke-test target sampling. The same settings can yield different text."""
         self.expected = None
@@ -277,6 +291,9 @@ if __name__ == "__main__":
         "--sampling", action="store_true", help="sample at two temperatures"
     )
     group.add_argument(
+        "--sampled-copies", action="store_true", help="run four cold top-p file edits"
+    )
+    group.add_argument(
         "--revisions", type=Path, help="Git clone for alternative edits to shared files"
     )
     group.add_argument(
@@ -288,6 +305,8 @@ if __name__ == "__main__":
     run = Edits(args)
     if args.sampling:
         run.sampling()
+    elif args.sampled_copies:
+        run.sampled_copies()
     elif args.revisions:
         run.revisions(args.revisions)
     elif args.source:

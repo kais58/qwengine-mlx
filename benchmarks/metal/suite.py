@@ -125,7 +125,9 @@ class Run:
         row.update(end=self.now(), events=times, text="".join(content))
         thought = "".join(reasoning)
         row["reasoning_chars"] = len(thought)
-        if case.startswith("decode/"):
+        if case.startswith(
+            ("decode/", "auto/", "again/", "off/", "complete/", "extended/")
+        ):
             row["reasoning_sha256"] = hashlib.sha256(thought.encode()).hexdigest()
         if case.startswith(("budget/", "effort/")) and self.tokenizer is not None:
             row["reasoning_tokens_reencoded"] = len(
@@ -192,6 +194,20 @@ class Run:
     def extended_code(self):
         """Repeat the high-effort code case with the same 2048 thinking budget."""
         self.chat("extended/code/high", msg(PROMPTS["code"]), 16384, effort="high")
+
+    def switch(self):
+        """Alternate verified and ordinary decoding without restarting the worker."""
+        for effort in ("off", "high"):
+            for kind in ("code", "prose", "json"):
+                for mode in ("auto", "off", "again"):
+                    options = {"speculative": False} if mode == "off" else {}
+                    self.chat(
+                        f"{mode}/{kind}/{effort}",
+                        msg(PROMPTS[kind]),
+                        384,
+                        effort=effort,
+                        **options,
+                    )
 
     def reasoning(self):
         from mlx_lm.utils import load_tokenizer
@@ -436,6 +452,48 @@ class Run:
         """Use three SSE clients alongside three normal clients."""
         self.tools(mixed_only=True)
 
+    def paired_tools(self):
+        """Repeat the two automatic six-client waves from upstream 338e2ec."""
+        fn = {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get the weather for a named city.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        for case, label, cities in (
+            ("tokyo", "Question", ["Tokyo"] * 6),
+            (
+                "weather",
+                "Example",
+                ["Tokyo", "London", "Berlin", "Kyoto", "Lima", "Oslo"],
+            ),
+        ):
+
+            def invoke(name, i, b):
+                city = cities[i]
+                prompt = (
+                    f"{label} 6 version {i}. What is the current weather in {city}? "
+                    f"Use the weather function with city {city}."
+                )
+                return self.chat(
+                    name,
+                    msg(prompt),
+                    100,
+                    barrier=b,
+                    stream=i % 2 == 1,
+                    tools=[fn],
+                    tool_choice="auto",
+                )
+
+            self.wave(f"paired-tools/{case}", 6, invoke)
+
     def tools(self, mixed_only=False):
         fn = {
             "type": "function",
@@ -531,6 +589,7 @@ def main():
             "decode_context",
             "complete",
             "extended_code",
+            "switch",
             "answer_recovery",
             "reasoning",
             "code_effort",
@@ -545,6 +604,7 @@ def main():
             "overlap",
             "tools",
             "tool_streams",
+            "paired_tools",
             "formats",
             "plain_json",
         ),
