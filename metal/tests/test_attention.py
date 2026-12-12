@@ -74,6 +74,33 @@ class AttentionTests(unittest.TestCase):
                         )
                         self.assertTrue(mx.array_equal(block[:, :, :i], prefix).item())
 
+    def test_independent_sparse_windows(self):
+        # Upstream 1a4ba6d synchronizes two mutable cursors. On Metal a
+        # row has its own immutable selection. Reorder disjoint, overlapping
+        # and identical windows with different tails in the same dispatch.
+        mx.random.seed(562)
+        q, k, v = [
+            mx.random.normal((1, heads, n, 256)).astype(mx.bfloat16)
+            for heads, n in ((16, 8), (2, 6144), (2, 6144))
+        ]
+        offsets = mx.array([0, 3072, 0, 4, 32, 4092, 800, 0])
+        tok = mx.arange(2052) + offsets[None, :, None]
+        valid = mx.arange(2052) < 2048 + mx.arange(8)[None, :, None] % 4
+        individual = mx.concatenate(
+            [
+                indexed_attention(
+                    q[:, :, i : i + 1], k, v, tok[:, i : i + 1], valid[:, i : i + 1]
+                )
+                for i in range(8)
+            ],
+            axis=2,
+        )
+        for order in (mx.arange(8), mx.array([6, 5, 4, 1, 7, 0, 2, 3])):
+            actual = indexed_attention(
+                q[:, :, order], k, v, tok[:, order], valid[:, order]
+            )
+            self.assertTrue(mx.array_equal(actual, individual[:, :, order]).item())
+
     def test_sparse_mask_and_empty_partitions(self):
         q = mx.ones((1, 16, 1, 256), mx.bfloat16)
         k = mx.zeros((1, 2, 3072, 256), mx.bfloat16)
