@@ -251,6 +251,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--url", default="http://127.0.0.1:8080/v1")
     p.add_argument("--model", default="qwen4")
+    p.add_argument(
+        "--reply-model", help="expected model ID when a proxy remaps the request"
+    )
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--sizes", nargs="+", type=int, default=[64, 192])
     p.add_argument("--seed", type=int, default=93, help="first generated-file seed")

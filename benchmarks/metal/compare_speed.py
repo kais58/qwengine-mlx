@@ -25,7 +25,7 @@ def group(name):
     return None
 
 
-def read(paths):
+def read(paths, *, require_checked=False):
     result = {}
     for path in paths:
         opener = gzip.open if path.suffix == ".gz" else open
@@ -37,6 +37,8 @@ def read(paths):
                     continue
                 if key in result:
                     raise ValueError(f"duplicate {key}")
+                if require_checked and r.get("stream_checked") is not True:
+                    raise ValueError(f"missing stream validation for {key}")
                 if r.get("status") != 200 or r.get("error") or len(r["events"]) < 2:
                     raise ValueError(f"incomplete request {key}")
                 times = [r["start"], *r["events"], r["end"]]
@@ -226,8 +228,16 @@ if __name__ == "__main__":
     p.add_argument("--before", nargs="+", type=Path, required=True)
     p.add_argument("--after", nargs="+", type=Path, required=True)
     p.add_argument("--check-edits", type=Path, metavar="CHECKPOINT")
+    p.add_argument(
+        "--require-checked",
+        action="store_true",
+        help="reject runs from clients without stream identity checks",
+    )
     args = p.parse_args()
-    before, after = read(args.before), read(args.after)
+    before, after = [
+        read(paths, require_checked=args.require_checked)
+        for paths in (args.before, args.after)
+    ]
     if args.check_edits:
         check_edits(before, args.check_edits)
         check_edits(after, args.check_edits)

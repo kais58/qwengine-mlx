@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from stream_checks import read_chat_stream
 from fixtures import INVALID_SCHEMAS, SEMANTIC_CASES, format_schemas
 
 
@@ -88,41 +89,29 @@ class Run:
             with urllib.request.urlopen(req, timeout=1200) as resp:
                 row["status"] = resp.status
                 if stream:
-                    done = False
-                    for line in resp:
-                        if not line.startswith(b"data: "):
-                            continue
-                        payload = line[6:].strip()
-                        if payload == b"[DONE]":
-                            done = True
-                            break
-                        item = json.loads(payload)
-                        if "error" in item:
-                            raise ValueError(str(item["error"])[:300])
-                        if item.get("usage"):
-                            row["usage"] = item["usage"]
-                        for choice in item.get("choices", []):
-                            delta = choice["delta"]
-                            text = delta.get("content") or ""
-                            thought = (
-                                delta.get("reasoning_content")
-                                or delta.get("reasoning")
-                                or ""
-                            )
-                            if text or thought:
-                                times.append(self.now())
-                                if len(times) == 1:
-                                    row["initial_chars"] = len(text) + len(thought)
-                                if text.strip() and "first_answer" not in row:
-                                    row["first_answer"] = times[-1]
-                                content.append(text)
-                                reasoning.append(thought)
-                                if first_event:
-                                    first_event.set()
-                            if choice.get("finish_reason"):
-                                row["finish"] = choice["finish_reason"]
-                    if not done or not row.get("usage") or not row.get("finish"):
-                        raise ValueError("incomplete stream")
+                    if resp.headers.get_content_type() != "text/event-stream":
+                        raise ValueError("expected a chat event stream")
+
+                    def observe(text, thought):
+                        times.append(self.now())
+                        if len(times) == 1:
+                            row["initial_chars"] = len(text) + len(thought)
+                        if text.strip() and "first_answer" not in row:
+                            row["first_answer"] = times[-1]
+                        content.append(text)
+                        reasoning.append(thought)
+                        if first_event:
+                            first_event.set()
+
+                    expected_model = (
+                        getattr(self.args, "reply_model", None) or self.args.model
+                    )
+                    row["finish"], row["usage"], calls = read_chat_stream(
+                        resp, expected_model, limit, observe
+                    )
+                    row["stream_checked"] = True
+                    if calls:
+                        row["tool_calls"] = calls
                 else:
                     item = json.load(resp)
                     choice = item["choices"][0]
@@ -443,7 +432,11 @@ class Run:
             for job in jobs:
                 job.result()
 
-    def tools(self):
+    def tool_streams(self):
+        """Use three SSE clients alongside three normal clients."""
+        self.tools(mixed_only=True)
+
+    def tools(self, mixed_only=False):
         fn = {
             "type": "function",
             "function": {
@@ -457,7 +450,7 @@ class Run:
             },
         }
         cities = ["York", "Oslo", "Lima", "Tokyo", "Perth", "Paris"]
-        for count in (1, 2, 4, 6):
+        for count in (6,) if mixed_only else (1, 2, 4, 6):
 
             def invoke(name, i, b):
                 city = cities[i]
@@ -466,12 +459,14 @@ class Run:
                     msg(f"Trial {count}/{i}. Use get_weather for {city}."),
                     128,
                     barrier=b,
-                    stream=False,
+                    stream=count == 6 and i % 2 == 1,
                     tools=[fn],
                     tool_choice="auto",
                 )
 
             self.wave(f"tools/{count}", count, invoke)
+        if mixed_only:
+            return
         for choice in (
             "required",
             {"type": "function", "function": {"name": "get_weather"}},
@@ -521,6 +516,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--model", default="qwen4")
+    parser.add_argument(
+        "--reply-model", help="expected model ID when a proxy remaps the request"
+    )
     parser.add_argument("--mixed-tokens", type=int, default=138944)
     parser.add_argument("--output", required=True)
     parser.add_argument("--tokenizer", help="local checkpoint directory")
@@ -546,6 +544,7 @@ def main():
             "churn",
             "overlap",
             "tools",
+            "tool_streams",
             "formats",
             "plain_json",
         ),
