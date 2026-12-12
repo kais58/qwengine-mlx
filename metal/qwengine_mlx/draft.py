@@ -134,6 +134,29 @@ def _top_keys(logits):
         n = groups * 16
 
 
+def _candidates(logits, mapping):
+    """Keep the 16-bit tie break for shortlists up to the full vocabulary."""
+    rows, n = logits.shape
+    if n <= 65535:
+        return _top_keys(logits), mapping
+    shards = (n + 65534) // 65535
+    width = (n + shards - 1) // shards
+    if shards * width > n:
+        logits = mx.pad(
+            logits, [(0, 0), (0, shards * width - n)], constant_values=-float("inf")
+        )
+    # Any candidate outside its shard's top 16 already has 16 better
+    # candidates globally. Contiguous shards retain the original tie order.
+    best = _top_keys(logits.reshape(rows * shards, width)).reshape(rows, shards, 16)
+    starts = mx.arange(shards, dtype=mx.uint32)[:, None] * width
+    slots = (starts + (0xFFFF - (best & 0xFFFF))).reshape(rows, -1)
+    keys = _top_keys(mx.take_along_axis(logits, slots, axis=1))
+    # Each row now has its own shortlist. Keys store the inverted position
+    # in their low bits, so subtract the row offset to index the flat map.
+    offsets = mx.arange(rows, dtype=mx.uint32)[:, None] * (16 * shards)
+    return keys - offsets, mapping[slots].reshape(-1)
+
+
 def _select_chain(keys, mapping, pred, succ, g, anchor):
     return kernel(
         "draft_select",
@@ -243,7 +266,7 @@ class Drafter:
             if vocab < 248320
             else mx.arange(248320)
         )
-        self.head = self._head(self.map)
+        self.head = (self.full_head, 4) if vocab == 248320 else self._head(self.map)
         mx.eval(
             self.fc,
             self.blocks,
@@ -295,12 +318,13 @@ class Drafter:
         if (
             self.fused_selection
             and logits.dtype == mx.bfloat16
-            and 16 <= len(token_map) <= 65535
+            and 16 <= len(token_map) <= len(self.pred)
             and 0 <= anchor < len(self.pred)
         ):
+            keys, mapping = _candidates(logits, token_map)
             return _select_chain(
-                _top_keys(logits),
-                token_map,
+                keys,
+                mapping,
                 self.pred,
                 self.succ,
                 _proj(hidden, self.project),

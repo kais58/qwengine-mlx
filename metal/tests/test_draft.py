@@ -4,7 +4,7 @@ import unittest
 
 import mlx.core as mx
 
-from qwengine_mlx.draft import _select_chain, _top_keys
+from qwengine_mlx.draft import _candidates, _select_chain, _top_keys
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
@@ -55,3 +55,21 @@ class DraftTests(unittest.TestCase):
                     _top_keys(logits), mapping, pred, succ, controls, 371
                 )
                 self.assertEqual(got.tolist(), mx.stack(expected).tolist())
+
+    def test_large_shortlists_preserve_original_ties_and_token_map(self):
+        mx.random.seed(2027)
+        for columns in (65535, 65536, 98304, 98315, 131074, 248320):
+            with self.subTest(columns=columns):
+                scores = mx.random.normal((7, columns)).astype(mx.bfloat16)
+                scores[0] = mx.zeros((columns,), mx.bfloat16)
+                scores[1] = mx.random.randint(-12, 0, (columns,)).astype(mx.bfloat16)
+                scores[2, -1] = 100
+                mapping = mx.arange(columns) + 9281
+                keys, compact = _candidates(scores, mapping)
+                actual = compact[0xFFFF - (keys & 0xFFFF)]
+                top = mx.argpartition(-scores.astype(mx.float32), 15, axis=-1)[:, :16]
+                self.assertTrue(mx.array_equal(actual, mapping[top]).item())
+                # Row offsets must leave every candidate score unchanged.
+                values = mx.take_along_axis(scores, top, axis=1)
+                direct = _top_keys(values)
+                self.assertTrue(mx.array_equal(keys >> 16, direct >> 16).item())
