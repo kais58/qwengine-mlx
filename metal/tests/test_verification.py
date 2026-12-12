@@ -9,6 +9,7 @@ import mlx.core as mx
 from mlx_lm.models.cache import ArraysCache, CacheList, LRUPromptCache
 from mlx_lm.models.qwen4_exp.config import ModelArgs
 from mlx_lm.models.qwen4_exp.model import Model
+from mlx_lm.sample_utils import apply_top_p
 
 from qwengine_mlx.backend import MetalGatedResidual, MetalNGramEmbedding
 from qwengine_mlx.chat import GenerationParams
@@ -16,6 +17,8 @@ from qwengine_mlx.draft import Drafter, _Tap, keep_draft_context, prompt_ids
 from qwengine_mlx.prefix_cache import _record_branch
 from qwengine_mlx.speculative import (
     Lookup,
+    _nucleus_sampler,
+    _singletons,
     VerifiedRow,
     SpeculativeDecoding,
     accepted_count,
@@ -67,6 +70,48 @@ def tiny_model(hidden_size=128):
     ple.ple_embedding = MetalNGramEmbedding(ple.ple_embedding)
     mx.eval(model.parameters())
     return model
+
+
+class NucleusTests(unittest.TestCase):
+    def test_only_skip_a_singleton_in_the_native_nucleus(self):
+        mx.random.seed(367)
+        for size, dtype in [(257, mx.float32), (248320, mx.bfloat16)]:
+            # Include ties, concentrated rows, many individually tiny terms,
+            # and cases near the probability cutoff.
+            scores = mx.random.normal((16, size))
+            scores[:, 12] = mx.linspace(0, 32, 16)
+            scores[0, :] = 0
+            scores[1:4, 5] = 40
+            scores[1:4, 6] = 40
+            lp = (scores - mx.logsumexp(scores, axis=-1, keepdims=True)).astype(dtype)
+            for p in (0.1, 0.5, 0.9, 0.95, 0.96):
+                fixed = _singletons(lp, p)
+                self.assertTrue(mx.any(fixed).item())
+                self.assertFalse(mx.any(fixed[:4]).item())
+                native = apply_top_p(lp, p)
+                valid = (mx.isfinite(native).sum(axis=-1) == 1) & (
+                    mx.argmax(native, axis=-1) == mx.argmax(lp, axis=-1)
+                )
+                self.assertTrue(mx.all(~fixed | valid).item())
+
+    def test_uncertain_rows_retain_order_and_bound_the_sort(self):
+        calls = []
+
+        def sample(rows):
+            calls.append(len(rows))
+            return mx.full((len(rows),), 4)
+
+        wrapped = _nucleus_sampler(sample, 0.95)
+        scores = mx.zeros((600, 30))
+        scores[1::2, 17] = 30
+        lp = scores - mx.logsumexp(scores, axis=-1, keepdims=True)
+        self.assertEqual(wrapped(lp).tolist(), [4, 17] * 300)
+        self.assertEqual(calls, [128, 128, 44])
+        calls.clear()
+        self.assertEqual(wrapped(lp[1::2]).tolist(), [17] * 300)
+        self.assertEqual(calls, [])
+        self.assertEqual(wrapped(lp[:1]).tolist(), [4])
+        self.assertEqual(calls, [1])
 
 
 class LookupTests(unittest.TestCase):

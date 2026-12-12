@@ -240,6 +240,40 @@ def accepted_count(proposed, predicted, eos):
     return len(predicted)
 
 
+def _singletons(logprobs, top_p):
+    """Sufficient condition for MLX-LM top-p to retain exactly one token."""
+    # apply_top_p uses the mass of these FP32 exponentials before temperature.
+    # A strict majority excludes ties. Give the two positive reductions room
+    # for different summation order. Even 248320 successive FP32 additions
+    # have gamma_n = n*u/(1-n*u) < .0151, u = 2**-24. The ratio of sums
+    # can thus move by less than 1.031. Leave 4% including the threshold.
+    if logprobs.shape[-1] > 248320:
+        return mx.zeros((len(logprobs),), mx.bool_)
+    mass = mx.exp(logprobs.astype(mx.float32))
+    return mx.max(mass, axis=-1) > max(0.53, 1.04 * top_p) * mx.sum(mass, axis=-1)
+
+
+def _nucleus_sampler(sample, top_p):
+    """Avoid sorting a whole vocabulary for each deterministic row of a copy."""
+
+    def sample_block(logprobs):
+        if len(logprobs) < 32:
+            return sample(logprobs)
+        best = mx.argmax(logprobs, axis=-1)
+        fixed = _singletons(logprobs, top_p)
+        mx.eval(best, fixed)
+        remaining = [i for i, sure in enumerate(fixed.tolist()) if not sure]
+        # Preserve the native distribution on every uncertain row. Keep
+        # simultaneous sorts bounded even on a completely wrong proposal.
+        for i in range(0, len(remaining), 128):
+            positions = mx.array(remaining[i : i + 128])
+            best[positions] = sample(logprobs[positions]).astype(mx.uint32)
+            mx.async_eval(best)
+        return best
+
+    return sample_block
+
+
 class VerifiedRow:
     def __init__(
         self,
@@ -512,9 +546,17 @@ class SpeculativeDecoding:
         sampled = params.temperature != 0
         width = self.lookup_width
         if sampled and (params.top_p < 1 or params.top_k):
-            # MLX sorts entire vocabulary rows for nucleus sampling. Limit
-            # concurrent sorts when a long, confident copy is predicted.
-            width = min(width, 128)
+            if (
+                self.limits
+                and width > 128
+                and 0 < params.top_p <= 0.96
+                and not params.top_k
+                and not params.min_p
+            ):
+                sampler = _nucleus_sampler(sampler, params.top_p)
+                width = min(width, 768)
+            else:
+                width = min(width, 128)
         self.row = VerifiedRow(
             self.model,
             generation,
