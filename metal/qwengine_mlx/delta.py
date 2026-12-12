@@ -1,0 +1,121 @@
+"""Gated DeltaNet for Qwen4, with optional replay of a verified prefix."""
+
+from dataclasses import dataclass
+
+import mlx.core as mx
+from mlx import nn
+from mlx_lm.kernels.gated_delta import gated_delta_kernel
+from mlx_lm.layers.recurrent import compute_g, normalize_qk
+
+from .kernels import kernel
+
+
+def delta_conv(seq, weights):
+    n = seq.shape[1] - 3
+    return kernel("delta_conv", ("seq", "weights"), ("q", "k", "v"))(
+        inputs=[seq, weights],
+        template=[("T", seq.dtype)],
+        grid=(2048, n, 1),
+        threadgroup=(64, 1, 1),
+        output_shapes=[(1, n, heads, 128) for heads in (16, 16, 32)],
+        output_dtypes=[seq.dtype] * 3,
+    )
+
+
+def delta_gate(x, z, weights):
+    return kernel("delta_gate", ("x", "z", "w"), "out")(
+        inputs=[x, z, weights],
+        template=[("T", x.dtype)],
+        grid=(1024, x.shape[1], 1),
+        threadgroup=(64, 1, 1),
+        output_shapes=[x.shape],
+        output_dtypes=[x.dtype],
+    )[0]
+
+
+@dataclass
+class _DeltaStep:
+    cache: object
+    inputs: mx.array
+    initial: mx.array
+    q: mx.array
+    k: mx.array
+    v: mx.array
+    g: mx.array
+    beta: mx.array
+
+    def truncate(self, count):
+        window = self.cache[0].shape[1]
+        self.cache[0] = mx.contiguous(self.inputs[:, count : count + window])
+
+        _, self.cache[1] = gated_delta_kernel(
+            self.q[:, :count],
+            self.k[:, :count],
+            self.v[:, :count],
+            self.g[:, :count],
+            self.beta[:, :count],
+            self.initial,
+        )
+
+
+class MetalDelta(nn.Module):
+    """Share the narrow decode path between ordinary and speculative steps."""
+
+    def __init__(self, layer, steps=None):
+        super().__init__()
+        if isinstance(layer, MetalDelta):
+            layer = layer.base
+        self.base = layer
+        self._steps = steps
+        self.fused = (
+            (layer.n_k, layer.n_v, layer.dk, layer.dv) == (16, 32, 128, 128)
+            and layer.conv1d.weight.shape == (8192, 4, 1)
+            and layer.conv1d.weight.dtype == mx.bfloat16
+            and layer.norm.weight.dtype == mx.bfloat16
+            and layer.norm.eps == 1e-6
+            and layer.norm.activation == "sigmoid"
+            and mx.device_info()["device_name"] == "Apple M4 Max"
+        )
+
+    def __call__(self, x, mask=None, cache=None):
+        layer = self.base
+        ready = (
+            mask is None
+            and cache is not None
+            and cache[0] is not None
+            and cache[1] is not None
+            and x.shape[0] == 1
+        )
+        length = x.shape[1]
+        fused = ready and self.fused and length <= 8 and x.dtype == mx.bfloat16
+        if self._steps is None and not fused:
+            return layer(x, mask, cache)
+        if not ready:
+            raise ValueError("verification requires one prefilled, unpadded row")
+
+        seq = mx.concatenate([cache[0], layer.in_proj_qkv(x)], axis=1)
+        cache[0] = mx.contiguous(seq[:, length:])
+        if fused:
+            q, k, v = delta_conv(seq, layer.conv1d.weight)
+        else:
+            q, k, v = mx.split(
+                nn.silu(layer.conv1d(seq)), [layer.key_dim, 2 * layer.key_dim], axis=-1
+            )
+            q, k = normalize_qk(
+                q.reshape(1, length, layer.n_k, layer.dk),
+                k.reshape(1, length, layer.n_k, layer.dk),
+                inv_scale=layer.dk**-0.5,
+                eps=1e-6,
+            )
+            v = v.reshape(1, length, layer.n_v, layer.dv)
+        g = compute_g(layer.A_log, layer.in_proj_a(x), layer.dt_bias)
+        beta = mx.sigmoid(layer.in_proj_b(x))
+        if self._steps is not None:
+            self._steps.append(_DeltaStep(cache, seq, cache[1], q, k, v, g, beta))
+        out, cache[1] = gated_delta_kernel(q, k, v, g, beta, cache[1])
+        cache.advance(length)
+        z = layer.in_proj_z(x).reshape(1, length, layer.n_v, layer.dv)
+        result = (
+            delta_gate(out, z, layer.norm.weight) if fused else layer.norm(out, gate=z)
+        )
+        return layer.out_proj(result.reshape(1, length, -1))

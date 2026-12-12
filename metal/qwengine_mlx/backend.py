@@ -1,5 +1,3 @@
-from functools import lru_cache
-from importlib.resources import files
 from pathlib import Path
 
 import mlx.core as mx
@@ -8,6 +6,8 @@ from mlx import nn
 from mlx_lm import load
 from mlx_lm.models.qwen4_exp.layers import SparseMoeBlock, _keep_last
 
+from .delta import MetalDelta
+from .kernels import kernel
 from .mapped import MappedTables
 
 DEFAULT_CONTEXT = 131072
@@ -15,20 +15,10 @@ MODEL = "mlx-community/Qwen4-35B-A3B-4bit-text"
 REVISION = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
 
 
-@lru_cache(maxsize=6)
-def _kernel(name, inputs, output):
-    return mx.fast.metal_kernel(
-        name=f"qwengine_{name}",
-        input_names=list(inputs),
-        output_names=[output] if isinstance(output, str) else list(output),
-        source=files(__package__).joinpath(f"{name}.metal").read_text(),
-    )
-
-
 def row_ids(history, multipliers, sizes, eos):
     batch, stride = history.shape
     heads = sizes.size
-    return _kernel("ple", ("history", "mults", "sizes"), "rows")(
+    return kernel("ple", ("history", "mults", "sizes"), "rows")(
         inputs=[history.astype(mx.uint32), multipliers, sizes],
         template=[("EOS", eos), ("HEADS_PER_ORDER", heads // 2)],
         grid=(heads, stride - 2, batch),
@@ -73,7 +63,7 @@ class MetalNGramEmbedding(nn.Module):
 
 def stream_mix(logits, normed, streams):
     width = normed.shape[-1] // streams
-    return _kernel("mix", ("logits", "normed"), "out")(
+    return kernel("mix", ("logits", "normed"), "out")(
         inputs=[logits, normed],
         template=[("T", normed.dtype), ("STREAMS", streams), ("WIDTH", width)],
         grid=(width, normed.size // (streams * width), 1),
@@ -85,7 +75,7 @@ def stream_mix(logits, normed, streams):
 
 def select_experts(logits):
     shape = (*logits.shape[:-1], 8)
-    return _kernel("route", ("logits",), ("indices", "top"))(
+    return kernel("route", ("logits",), ("indices", "top"))(
         inputs=[logits],
         grid=(32, logits.size // 256, 1),
         threadgroup=(32, 1, 1),
@@ -95,7 +85,7 @@ def select_experts(logits):
 
 
 def combine_experts(routed, weights, shared, gate):
-    return _kernel("experts", ("routed", "weights", "shared", "gate"), "out")(
+    return kernel("experts", ("routed", "weights", "shared", "gate"), "out")(
         inputs=[routed, weights, shared, gate],
         template=[("T", shared.dtype)],
         grid=(2048, shared.shape[1], 1),
@@ -142,7 +132,7 @@ class MetalExperts(SparseMoeBlock):
 
 def activate_mix(down):
     rows = down.shape[1]
-    return _kernel("activate", ("down",), ("low", "inject"))(
+    return kernel("activate", ("down",), ("low", "inject"))(
         inputs=[down],
         template=[("T", down.dtype)],
         grid=(260, rows, 1),
@@ -154,7 +144,7 @@ def activate_mix(down):
 
 def project_mix(layer, x, normed):
     rows = x.shape[1]
-    return _kernel(
+    return kernel(
         "project_mix", ("inputs", "norm", "weights", "scales", "biases"), "out"
     )(
         inputs=[x, normed, layer.weight, layer.scales, layer.biases],
@@ -236,6 +226,8 @@ def load_engine(model_dir=None, ple="mmap"):
         layer.mlp_hyper_connection = MetalGatedResidual(layer.mlp_hyper_connection)
         if layer.mlp_hyper_connection.fused and isinstance(layer.mlp, SparseMoeBlock):
             layer.mlp = MetalExperts(layer.mlp)
+        if layer.mlp_hyper_connection.fused and layer.layer_type == "linear_attention":
+            layer.linear_attn = MetalDelta(layer.linear_attn)
         if layer.ple is not None:
             embedding = layer.ple.ple_embedding
             mapped = (

@@ -2,6 +2,8 @@ import unittest
 
 import mlx.core as mx
 from mlx import nn
+from mlx_lm.layers.recurrent import normalize_qk
+
 from qwengine_mlx.backend import (
     activate_mix,
     combine_experts,
@@ -10,9 +12,40 @@ from qwengine_mlx.backend import (
     select_experts,
     stream_mix,
 )
+from qwengine_mlx.delta import delta_conv, delta_gate
 
 
 class KernelTests(unittest.TestCase):
+    @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+    def test_delta_convolution_normalization_and_output_gate(self):
+        mx.random.seed(42)
+
+        def sample(*shape):
+            return mx.random.normal(shape).astype(mx.bfloat16)
+
+        for n in range(1, 9):
+            with self.subTest(rows=n):
+                seq = sample(1, n + 3, 8192)
+                w = sample(8192, 4, 1)
+                mixed = nn.silu(mx.conv1d(seq, w, groups=8192))
+                q, k, v = mx.split(mixed, [2048, 4096], axis=-1)
+                q, k = normalize_qk(
+                    q.reshape(1, n, 16, 128),
+                    k.reshape(1, n, 16, 128),
+                    inv_scale=128**-0.5,
+                    eps=1e-6,
+                )
+                expected = (q, k, v.reshape(1, n, 32, 128))
+                for a, b in zip(delta_conv(seq, w), expected, strict=True):
+                    self.assertTrue(mx.array_equal(a, b).item())
+
+                x = sample(1, n, 32, 128)
+                z = sample(*x.shape)
+                weight = sample(128)
+                norm = mx.fast.rms_norm(x, weight, eps=1e-6)
+                out = (norm * mx.sigmoid(z.astype(mx.float32))).astype(x.dtype)
+                self.assertTrue(mx.array_equal(delta_gate(x, z, weight), out).item())
+
     def test_expert_order_including_ties(self):
         mx.random.seed(917)
         shape = (1, 8, 256)
