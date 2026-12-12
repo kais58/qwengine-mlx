@@ -15,7 +15,7 @@ MODEL = "mlx-community/Qwen4-35B-A3B-4bit-text"
 REVISION = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def _kernel(name, inputs, output):
     return mx.fast.metal_kernel(
         name=f"qwengine_{name}",
@@ -83,8 +83,22 @@ def stream_mix(logits, normed, streams):
     )[0]
 
 
+def project_mix(layer, x, normed):
+    rows = x.shape[1]
+    return _kernel(
+        "project_mix", ("inputs", "norm", "weights", "scales", "biases"), "out"
+    )(
+        inputs=[x, normed, layer.weight, layer.scales, layer.biases],
+        template=[("T", x.dtype), ("ROWS", rows)],
+        grid=(2048 * (32 if rows == 1 else 16), 1, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(1, rows, 2048)],
+        output_dtypes=[x.dtype],
+    )[0]
+
+
 class MetalGatedResidual(nn.Module):
-    """Run the quantized projections in MLX and fuse the stream reduction on Metal."""
+    """Reuse normalized streams for the projection and final mix."""
 
     def __init__(self, mixer):
         super().__init__()
@@ -94,12 +108,34 @@ class MetalGatedResidual(nn.Module):
         self.lowrank = mixer.lowrank
         self.hc = mixer.hc
         self.use_combine = mixer.use_combine
+        up = self.input_mix_weight_up
+        self.fused = (
+            self.hc == 4
+            and self.lowrank == 256
+            and isinstance(up, nn.QuantizedLinear)
+            and up.weight.shape == (8192, 32)
+            and up.group_size == 64
+            and up.bits == 4
+            and up.mode == "affine"
+            and up.scales.dtype == mx.bfloat16
+            and "bias" not in up
+            and mx.device_info()["device_name"] == "Apple M4 Max"
+        )
 
     def __call__(self, hyper):
         normed = self.hc_norm(hyper)
         down = self.input_mix_weight_down(normed)
-        logits = self.input_mix_weight_up(nn.silu(down[..., : self.lowrank] / self.hc))
-        mixed = stream_mix(logits, normed, self.hc)
+        x = nn.silu(down[..., : self.lowrank] / self.hc)
+        if (
+            self.fused
+            and x.ndim == 3
+            and x.shape[0] == 1
+            and 1 <= x.shape[1] <= 8
+            and x.dtype == mx.bfloat16
+        ):
+            mixed = project_mix(self.input_mix_weight_up, x, normed)
+        else:
+            mixed = stream_mix(self.input_mix_weight_up(x), normed, self.hc)
         if self.use_combine:
             return mixed, 2 * mx.sigmoid(down[..., self.lowrank :] / self.hc)
         return mixed

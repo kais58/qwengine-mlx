@@ -1,10 +1,24 @@
 import unittest
 
 import mlx.core as mx
-from qwengine_mlx.backend import row_ids, stream_mix
+from mlx import nn
+from qwengine_mlx.backend import project_mix, row_ids, stream_mix
 
 
 class KernelTests(unittest.TestCase):
+    @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+    def test_fused_projection_and_mix(self):
+        mx.random.seed(4)
+        up = nn.QuantizedLinear(256, 8192, bias=False, group_size=64, bits=4)
+        up.set_dtype(mx.bfloat16)
+        for rows in range(1, 9):
+            with self.subTest(rows=rows):
+                x = mx.random.normal((1, rows, 256)).astype(mx.bfloat16)
+                normed = mx.random.normal((1, rows, 8192)).astype(mx.bfloat16)
+                expected = stream_mix(up(x), normed, 4)
+                actual = project_mix(up, x, normed)
+                self.assertTrue(mx.array_equal(expected, actual).item())
+
     def test_hash_across_eos_and_chunk_boundary(self):
         # Full-width products catch accidental 32-bit Metal arithmetic.
         eos = 248044
