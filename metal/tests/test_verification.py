@@ -488,6 +488,33 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(row.retry_at, retry)
             self.assertEqual(row.drafter is None, not helped)
 
+    def test_greedy_intro_can_recover_before_neural_pause(self):
+        gen = SimpleNamespace(
+            request=SimpleNamespace(tokens=[3, 9], text_state="text"),
+            prompt_cache=[],
+            max_tokens=8192,
+            eos_token_ids=frozenset(),
+            num_computed=0,
+        )
+        for width, sampler, window in [(8, None, 20), (4, None, 16), (8, Mock(), 16)]:
+            row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, width, sampler)
+            row._pause = Mock()
+            for i in range(window - 1):
+                row._observe_draft(i, 1)
+            row._pause.assert_not_called()
+            row._observe_draft(window - 1, 1)
+            row._pause.assert_called_once_with(window - 1)
+
+        row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, 8)
+        for i in range(16):
+            row._observe_draft(i, 2)
+        for i in range(16, 20):
+            row._observe_draft(i, 6)
+        self.assertFalse(row.draft_helped)
+        self.assertIsNotNone(row.drafter)
+        row._observe_draft(20, 8)
+        self.assertTrue(row.draft_helped)
+
     def test_prompt_only_lookahead_stops_at_reasoning_budget(self):
         prefix = list(range(17))
         for budget in (1, 2, 7):

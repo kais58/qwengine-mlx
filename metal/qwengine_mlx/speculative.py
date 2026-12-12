@@ -298,7 +298,11 @@ class VerifiedRow:
         self.drafter = drafter
         self.draft_width = draft_width
         self.kv = [None] * 5
-        self.recent = deque(maxlen=16)
+        # A short introduction can be a poor predictor of the code that
+        # follows it. Give the cheaper 8-row greedy path four extra attempts
+        # to reach the same 40-token minimum. No extra GPU fence is needed.
+        patient = sampler is None and draft_width == 8 and not match
+        self.recent = deque(maxlen=20 if patient else 16)
         self.retry_at = None
         self.retry_delay = 0
         self.last_probe = 0
@@ -448,18 +452,22 @@ class VerifiedRow:
             self.verify.commit(count)
         self._capture(i, count)
         if not lookup:
-            self.recent.append(count)
-            # On M4 Max a neural pass takes about three serial steps.
-            # Require a full profitable window before enabling retries.
-            if len(self.recent) == self.recent.maxlen and sum(self.recent) >= 48:
-                self.draft_helped = True
-            if (
-                len(self.recent) == self.recent.maxlen
-                and sum(self.recent) < 40
-                and (self.budget is None or i > self.budget or i + 64 < self.budget)
-            ):
-                self._pause(i)
+            self._observe_draft(i, count)
         return predicted[:count]
+
+    def _observe_draft(self, i, count):
+        self.recent.append(count)
+        if len(self.recent) < self.recent.maxlen:
+            return
+        # On M4 Max a neural pass takes about three serial steps.
+        # Require a full profitable window before enabling retries.
+        kept = sum(self.recent)
+        if kept >= 3 * len(self.recent):
+            self.draft_helped = True
+        if kept < 40 and (
+            self.budget is None or i > self.budget or i + 64 < self.budget
+        ):
+            self._pause(i)
 
     def advance(self):
         i = len(self.tokens) - self.start
