@@ -6,11 +6,76 @@ import mlx.core as mx
 from mlx_lm.models.cache import BatchKVCache, KVCache
 from mlx_lm.models.qwen4_exp.layers import QSAIndexer
 
-from qwengine_mlx.indexer import MetalIndexer, block_scores, selected_positions
+from qwengine_mlx.indexer import (
+    MetalIndexer,
+    _prefill_scores,
+    _top_blocks,
+    block_scores,
+    selected_positions,
+)
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
 class IndexerTests(unittest.TestCase):
+    def test_prefill_masks_and_pools_without_changing_fp32_scores(self):
+        mx.random.seed(325)
+        for n, rows in ((16385, 11), (32011, 128), (127869, 53)):
+            q = mx.random.normal((1, 4, rows, 128))
+            data = mx.random.normal((1, 1, n + 91, 128)).astype(mx.bfloat16)
+            pad = mx.array([17])
+            ends = pad[:, None] + mx.arange(3, n // 4 * 4, 4)
+            keys = mx.take_along_axis(
+                data[:, 0], mx.minimum(ends, n - 1)[..., None], axis=1
+            )
+            heads = q @ keys[:, None].astype(mx.float32).swapaxes(-1, -2)
+            ref = mx.maximum(heads, 0).sum(axis=1) / (128**0.5)
+            visible = n - rows + mx.arange(rows)[:, None]
+            expected = mx.where(ends[:, None, :] <= visible, -ref, mx.inf)
+            self.assertTrue(
+                mx.array_equal(_prefill_scores(q, data, pad, n), expected).item()
+            )
+
+    def test_partial_merges_preserve_score_ties_and_masked_entries(self):
+        mx.random.seed(932)
+        for n in (512, 2047, 2048, 2049, 4096, 4609, 8193, 31967, 32768, 65537):
+            with self.subTest(blocks=n):
+                raw = -mx.abs(mx.random.normal((3, 8, n)))
+                # Include entirely masked rows and ties straddling the cutoff.
+                scores = mx.concatenate(
+                    [raw[:1], mx.round(raw[1:2]), mx.full_like(raw[2:], mx.inf)]
+                )
+                scores[1, 0, 517:] = mx.inf
+                scores[1, 1, 201:] = mx.inf
+                ref = mx.argpartition(scores, 511, axis=-1)[..., :512]
+                self.assertTrue(mx.array_equal(_top_blocks(scores), ref).item())
+
+    def test_long_prefill_matches_chunked_indexer(self):
+        mx.random.seed(214)
+        layer = self.layer()
+        fused = MetalIndexer(layer)
+        for n, width, cache in (
+            (16376, 9, KVCache()),
+            (16529, 17, BatchKVCache([13])),
+            (31813, 1024, BatchKVCache([0])),
+            (127869, 67, KVCache()),
+        ):
+            with self.subTest(offset=n, rows=width):
+                state = mx.random.normal((1, 1, n, 128)).astype(mx.bfloat16)
+                cache.update_and_fetch(state, state)
+                clone = deepcopy(cache)
+                x = mx.random.normal((1, width, 64)).astype(mx.bfloat16)
+                ref = layer(x, cache)
+                out = fused(x, clone)
+                for a, b in zip(ref, out, strict=True):
+                    self.assertEqual(a.dtype, b.dtype)
+                    self.assertTrue(mx.array_equal(a, b).item())
+                for a, b in zip(cache.state, clone.state, strict=True):
+                    self.assertTrue(
+                        mx.array_equal(a, b).item()
+                        if isinstance(a, mx.array)
+                        else a == b
+                    )
+
     def test_scores_through_128k(self):
         mx.random.seed(17)
         for n in (2049, 32011, 127869):
@@ -52,8 +117,8 @@ class IndexerTests(unittest.TestCase):
                     self.assertTrue(mx.array_equal(valid, mask).item())
                     self.assertTrue(mx.all((tok == ids) | ~mask).item())
 
-    def test_indices_mask_and_cache_match_mlx(self):
-        mx.random.seed(21)
+    @staticmethod
+    def layer():
         layer = QSAIndexer(
             SimpleNamespace(
                 indexer_n_heads=4,
@@ -70,6 +135,11 @@ class IndexerTests(unittest.TestCase):
         )
         layer.set_dtype(mx.bfloat16)
         layer.eval()
+        return layer
+
+    def test_indices_mask_and_cache_match_mlx(self):
+        mx.random.seed(21)
+        layer = self.layer()
         fused = MetalIndexer(layer)
         self.assertTrue(fused.fused)
         for batch, cache in (

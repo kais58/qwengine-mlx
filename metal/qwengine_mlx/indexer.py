@@ -20,8 +20,54 @@ def block_scores(q, data, pad, length):
     )[0]
 
 
+def _prefill_scores(q, data, pad, length):
+    """Use MLX's matrix product for many queries over one sequence."""
+    blocks = length // 4
+    rows = q.shape[2]
+    ends = pad[:, None] + mx.arange(3, blocks * 4, 4)
+    keys = mx.take_along_axis(
+        data[:, 0], mx.minimum(ends, length - 1)[..., None], axis=1
+    )
+    scores = q @ keys[:, None].astype(mx.float32).swapaxes(-1, -2)
+    return kernel("qsa_pool", ("raw", "pad", "length"), "out")(
+        inputs=[scores, pad, length],
+        grid=(blocks, rows, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(1, rows, blocks)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
+def _top_blocks(scores):
+    """Select in score order, breaking ties by the original block number."""
+    n = scores.shape[-1]
+    m = scores.size // n
+    if n < 2048 or (m == 1 and n < 4096):
+        return mx.argpartition(scores, 511, axis=-1)[..., :512]
+    # One run per 1024 inputs. Later rounds halve the number of runs,
+    # using only 512 IDs per run. The first round ignores the prev alias.
+    select = kernel("qsa_top", ("scores", "prev", "stride", "n"), "out")
+    prev = scores
+    first = True
+    while True:
+        stride = prev.shape[-1]
+        tiles = (stride + 1023) // 1024
+        threads = 256 if first else 128
+        prev = select(
+            inputs=[scores, prev, stride, n],
+            template=[("FIRST", first)],
+            grid=(tiles * threads, m, 1),
+            threadgroup=(threads, 1, 1),
+            output_shapes=[(m, tiles * 512)],
+            output_dtypes=[mx.uint32],
+        )[0]
+        if tiles == 1:
+            return prev.reshape(*scores.shape[:-1], 512)
+        first = False
+
+
 def selected_positions(scores, pad, length):
-    top = mx.argpartition(scores, 511, axis=-1)[..., :512]
+    top = _top_blocks(scores)
     batch, rows, _ = scores.shape
     return kernel("qsa_positions", ("top", "pad", "length"), ("tok", "valid"))(
         inputs=[top, pad, length],
@@ -46,15 +92,22 @@ class MetalIndexer(nn.Module):
     def __call__(self, x, cache=None):
         layer = self.base
         batch, rows = x.shape[:2]
-        if (
-            not self.fused
-            or not (rows == 1 or (batch == 1 and 2 <= rows <= 8))
-            or type(cache) not in (KVCache, BatchKVCache)
-        ):
+        if not self.fused or type(cache) not in (KVCache, BatchKVCache):
             return layer(x, cache)
         offset = cache.offset
         start = cache._idx if isinstance(cache, BatchKVCache) else offset
-        if start + rows <= 2048:
+        length = start + rows
+        # Bound the four FP32 prefill score planes to 512 MiB. Keep MLX's
+        # chunked implementation for larger allocations and mixed batches.
+        blocks = length // 4
+        prefill = (
+            batch == 1
+            and 8 < rows <= 1024
+            and blocks >= 4096
+            and blocks * rows <= 32 * 1024**2
+        )
+        narrow = rows == 1 or (batch == 1 and 2 <= rows <= 8)
+        if length <= 2048 or not (narrow or prefill):
             return layer(x, cache)
         pad = getattr(cache, "left_padding", None)
         qk = layer.index_qk_proj(x)
@@ -63,5 +116,6 @@ class MetalIndexer(nn.Module):
         q = layer.rope(q.transpose(0, 2, 1, 3), offset=offset).astype(mx.float32)
         if pad is None:
             pad = mx.zeros((batch,), mx.int32)
-        scores = block_scores(q, cache.values, pad, raw.shape[1])
+        score = _prefill_scores if prefill else block_scores
+        scores = score(q, cache.values, pad, raw.shape[1])
         return selected_positions(scores, pad, raw.shape[1])
