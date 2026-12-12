@@ -50,6 +50,7 @@ class Run:
         limit,
         *,
         effort="off",
+        temperature=0,
         barrier=None,
         first_event=None,
         expected=(),
@@ -60,7 +61,7 @@ class Run:
         body = dict(
             model=self.args.model,
             messages=messages,
-            temperature=0,
+            temperature=temperature,
             max_tokens=limit,
             reasoning_effort=effort,
             stream=stream,
@@ -79,6 +80,9 @@ class Run:
         if barrier:
             barrier.wait(timeout=30)
         row = dict(case=case, limit=limit, effort=effort, start=self.now())
+        if temperature:
+            row["temperature"] = temperature
+            row["top_p"] = options.get("top_p", 1.0)
         times, content, reasoning = [], [], []
         try:
             with urllib.request.urlopen(req, timeout=1200) as resp:
@@ -107,6 +111,8 @@ class Run:
                             )
                             if text or thought:
                                 times.append(self.now())
+                                if len(times) == 1:
+                                    row["initial_chars"] = len(text) + len(thought)
                                 if text.strip() and "first_answer" not in row:
                                     row["first_answer"] = times[-1]
                                 content.append(text)
@@ -184,6 +190,19 @@ class Run:
                     f"decode/context/{target}/{phase}", messages, 128, expected=keys
                 )
                 print(target, phase, flush=True)
+
+    def complete(self):
+        """Allow the same six prompts to reach a natural stop."""
+        for effort in ("off", "high"):
+            for kind in ("code", "prose", "json"):
+                r = self.chat(
+                    f"complete/{kind}/{effort}", msg(PROMPTS[kind]), 8192, effort=effort
+                )
+                print(r["case"], r.get("finish"), len(r["text"]), flush=True)
+
+    def extended_code(self):
+        """Repeat the high-effort code case with the same 2048 thinking budget."""
+        self.chat("extended/code/high", msg(PROMPTS["code"]), 16384, effort="high")
 
     def reasoning(self):
         from mlx_lm.utils import load_tokenizer
@@ -340,6 +359,28 @@ class Run:
             self.chat(f"bound/{target}", m, 64)
             print("bound", target, flush=True)
 
+    def branches(self):
+        """Ask different questions at the end of a shared document."""
+        labels = ["ALPHA", "BRAVO", "CHARLIE"]
+        for seed in (872, 519):
+            m, keys = self.ledger(8192, seed, "Question")
+            document = m[0]["content"].removesuffix("Question")
+            for i, order in enumerate(
+                ((0,), (1,), (2,), (1, 0), (0, 2), (2, 1), (1, 2, 0), (2, 0, 1))
+            ):
+                names = ", ".join(labels[j] for j in order)
+                prompt = (
+                    document + f"{names}. Give just the signed passwords for these "
+                    "labels, in the given order, one per line, without the labels."
+                )
+                r = self.chat(
+                    f"branches/{seed}/{i}",
+                    msg(prompt),
+                    48,
+                    expected=[keys[j] for j in order],
+                )
+                print(r["case"], r.get("hits"), flush=True)
+
     def sessions(self, churn=False):
         label = "churn" if churn else "sessions"
         sessions = []
@@ -490,6 +531,8 @@ def main():
             "basics",
             "decode",
             "decode_context",
+            "complete",
+            "extended_code",
             "answer_recovery",
             "reasoning",
             "code_effort",
@@ -498,6 +541,7 @@ def main():
             "context",
             "extended",
             "extended_output",
+            "branches",
             "sessions",
             "churn",
             "overlap",
