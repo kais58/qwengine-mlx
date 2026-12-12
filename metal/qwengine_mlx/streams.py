@@ -39,7 +39,7 @@ class MetalStreams(Qwen4ExpModel):
             cache is None
             or input_embeddings is not None
             or ids.shape[0] != 1
-            or not 1 <= ids.shape[1] <= 8
+            or not 1 <= ids.shape[1] <= 1024
         ):
             return super().__call__(ids, cache, input_embeddings)
 

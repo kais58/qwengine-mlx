@@ -20,7 +20,7 @@ class KernelTests(unittest.TestCase):
     @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
     def test_residual_injection_and_next_norm(self):
         mx.random.seed(75)
-        for n in range(1, 9):
+        for n in (*range(1, 9), 127, 1024):
 
             def sample(*shape):
                 return mx.random.normal(shape).astype(mx.bfloat16)
@@ -42,7 +42,7 @@ class KernelTests(unittest.TestCase):
         def sample(*shape):
             return mx.random.normal(shape).astype(mx.bfloat16)
 
-        for n in range(1, 9):
+        for n in (*range(1, 9), 127, 1024):
             with self.subTest(rows=n):
                 seq = sample(1, n + 3, 8192)
                 w = sample(8192, 4, 1)
@@ -72,6 +72,7 @@ class KernelTests(unittest.TestCase):
             mx.random.normal(shape),
             mx.random.randint(-8, 8, shape).astype(mx.float32),
             mx.zeros(shape),
+            mx.random.normal((1, 1024, 256)),
             mx.where(mx.arange(256) % 32 == 1, 1.0, -1.0)[None, None, :],
         ):
             ids, top = select_experts(logits)
@@ -98,7 +99,7 @@ class KernelTests(unittest.TestCase):
 
     def test_mixer_activations_and_shared_expert(self):
         mx.random.seed(76)
-        for n in (1, 4, 8, 128):
+        for n in (1, 4, 8, 128, 1024):
 
             def sample(*shape):
                 return mx.random.normal((1, n, *shape)).astype(mx.bfloat16)

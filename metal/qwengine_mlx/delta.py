@@ -87,7 +87,7 @@ class MetalDelta(nn.Module):
             and x.shape[0] == 1
         )
         length = x.shape[1]
-        fused = ready and self.fused and length <= 8 and x.dtype == mx.bfloat16
+        fused = ready and self.fused and 1 <= length <= 1024 and x.dtype == mx.bfloat16
         if self._steps is None and not fused:
             return layer(x, mask, cache)
         if not ready:

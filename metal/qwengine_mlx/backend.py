@@ -112,7 +112,7 @@ class MetalExperts(SparseMoeBlock):
         if (
             x.ndim != 3
             or x.shape[0] != 1
-            or x.shape[1] > 8
+            or not 1 <= x.shape[1] <= 1024
             or x.shape[2] != 2048
             or x.dtype != mx.bfloat16
             or self.top_k != 8
@@ -193,15 +193,18 @@ class MetalGatedResidual(nn.Module):
             self.fused
             and down.ndim == 3
             and down.shape[0] == 1
-            and 1 <= down.shape[1] <= 8
+            and 1 <= down.shape[1] <= 1024
             and down.dtype == mx.bfloat16
         ):
             if self.use_combine:
                 x, inject = activate_mix(down)
-                return project_mix(self.input_mix_weight_up, x, normed), inject
-            return project_mix(
-                self.input_mix_weight_up, nn.silu(down / self.hc), normed
-            )
+            else:
+                x = nn.silu(down / self.hc)
+            if down.shape[1] <= 8:
+                mixed = project_mix(self.input_mix_weight_up, x, normed)
+            else:
+                mixed = stream_mix(self.input_mix_weight_up(x), normed, self.hc)
+            return (mixed, inject) if self.use_combine else mixed
         x = nn.silu(down[..., : self.lowrank] / self.hc)
         mixed = stream_mix(self.input_mix_weight_up(x), normed, self.hc)
         if self.use_combine:
