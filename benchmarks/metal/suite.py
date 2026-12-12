@@ -246,6 +246,22 @@ class Run:
             )
             print("wave complete", count, flush=True)
 
+    def distinct(self):
+        """Cold, simultaneous code requests with an independent ID in each prompt."""
+        self.chat("distinct/warmup", msg("List integers in order."), 24)
+        for count in (1, 8, 32, 64, 96):
+
+            def request(name, i, barrier, size=count):
+                key = size * 1000 + i
+                prompt = (
+                    f"For example {key}, implement a thread-safe cache with eviction in Python. "
+                    f"Begin the source with the comment # Example {key}. "
+                    "Include complete tests, examples and documentation."
+                )
+                return self.chat(name, msg(prompt), 128, barrier=barrier)
+
+            self.wave(f"distinct/{count}", count, request)
+
     def code_effort(self):
         from mlx_lm.utils import load_tokenizer
 
@@ -657,6 +673,7 @@ def main():
             "reasoning",
             "code_effort",
             "sweep",
+            "distinct",
             "bounds",
             "context",
             "extended",

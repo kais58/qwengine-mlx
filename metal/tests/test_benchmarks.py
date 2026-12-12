@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks" / "metal"))
 from compare_speed import read, report  # noqa: E402
+from suite import Run  # noqa: E402
 
 
 def sample():
@@ -42,6 +43,23 @@ class BenchmarkTests(unittest.TestCase):
             path = Path(d) / "sample.jsonl"
             path.write_text("".join(json.dumps(r) + "\n" for r in rows))
             return read([path])
+
+    def test_distinct_batches_do_not_reuse_prompts(self):
+        class Recorder(Run):
+            def wave(self, prefix, count, fn):
+                for index in range(count):
+                    fn(f"{prefix}/{index}", index, marker)
+
+            def chat(self, case, messages, limit, *, barrier=None):
+                if case != "distinct/warmup":
+                    calls.append((case, messages[0]["content"], limit, barrier))
+
+        marker, calls = object(), []
+        Recorder.__new__(Recorder).distinct()
+        self.assertEqual(len(calls), 201)
+        self.assertEqual(len({c[0] for c in calls}), len(calls))
+        self.assertEqual(len({c[1] for c in calls}), len(calls))
+        self.assertTrue(all(c[2:] == (128, marker) for c in calls))
 
     def test_includes_stream_termination(self):
         a = self.load(sample())
