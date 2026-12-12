@@ -12,7 +12,8 @@ from mlx_lm.models.qwen4_exp.model import Model
 
 from qwengine_mlx.backend import MetalGatedResidual, MetalNGramEmbedding
 from qwengine_mlx.chat import GenerationParams
-from qwengine_mlx.draft import _Tap, keep_draft_context, prompt_ids
+from qwengine_mlx.draft import Drafter, _Tap, keep_draft_context, prompt_ids
+from qwengine_mlx.prefix_cache import _record_branch
 from qwengine_mlx.speculative import (
     Lookup,
     VerifiedRow,
@@ -72,7 +73,7 @@ class LookupTests(unittest.TestCase):
     def test_draft_features_have_the_same_lifetime_and_budget_as_the_prefix(self):
         cache = ArraysCache(1)
         cache[0] = mx.zeros((1, 4))
-        draft = SimpleNamespace(snapshot=lambda: mx.ones((1, 8)))
+        draft = SimpleNamespace(snapshot=lambda end: mx.ones((1, 8)))
         store = LRUPromptCache(max_size=2, max_bytes=64)
         keep_draft_context(store, draft)
         store.insert_cache(None, [1, 2], [cache], cache_type="user")
@@ -277,6 +278,49 @@ class VerificationTests(unittest.TestCase):
                 y = self.model(follow, cache=other)
                 self.assertTrue(mx.allclose(x, y, atol=2e-4).item())
                 self.assertCacheClose(cache, other)
+
+    def test_branch_preserves_live_state_and_keeps_only_shared_history(self):
+        store = LRUPromptCache(max_size=8)
+        draft = SimpleNamespace(
+            taps=[SimpleNamespace(last=mx.arange(50)[None, :, None])]
+        )
+        draft.snapshot = lambda end: Drafter.snapshot(draft, end)
+        keep_draft_context(store, draft)
+
+        class Worker:
+            def _prefill_chunk(self, gen, room):
+                start = gen.num_prefilled
+                ids = gen.request.tokens[start : start + room]
+                self._model(mx.array([ids]), cache=gen.prompt_cache)
+                gen.num_prefilled += len(ids)
+                return len(ids)
+
+            def _store_cache(self, prefix, tokens, *, cache_type):
+                store.insert_cache(None, tokens, prefix, cache_type=cache_type)
+
+        worker = Worker()
+        worker._model = self.model
+        tokens = list(range(73))
+        gen = SimpleNamespace(
+            request=SimpleNamespace(tokens=tokens),
+            prompt_cache=self.prefill(tokens[:23]),
+            num_prefilled=23,
+        )
+        n = _record_branch(worker, worker._prefill_chunk, gen, 50, 60)
+        self.assertEqual(n, 50)
+        self.assertCacheClose(gen.prompt_cache, self.prefill(tokens))
+        branch, rest = store.fetch_nearest_cache(None, tokens[:60] + [72])
+        self.assertEqual(rest, [72])
+        self.assertCacheClose(branch, self.prefill(tokens[:60]))
+        for c in branch:
+            if isinstance(c, CacheList):
+                for kv in c.caches:
+                    self.assertEqual(kv.keys.shape[2], kv.offset)
+                    self.assertEqual(kv.values.shape[2], kv.offset)
+        self.assertEqual(branch.draft_tail[:, 0].tolist(), list(range(37)))
+        x = self.model(mx.array([[72]]), cache=branch)
+        y = self.model(mx.array([[72]]), cache=self.prefill(tokens[:60]))
+        self.assertTrue(mx.allclose(x, y, atol=2e-4).item())
 
     def test_stream_fusion_across_ple_and_draft_taps(self):
         model = tiny_model(hidden_size=2048)

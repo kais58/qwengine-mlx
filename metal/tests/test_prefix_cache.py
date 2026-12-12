@@ -6,12 +6,43 @@ from unittest.mock import AsyncMock, patch
 from mlx_lm.models.cache import ArraysCache, KVCache, LRUPromptCache, PromptTrie
 from mlx_lm.server_v2.engine.protocol import CheckpointKind, Request
 
-from qwengine_mlx.chat import Engine, QwenEngine
+from qwengine_mlx.chat import Engine, GenerationParams, QwenEngine
 
-from qwengine_mlx.prefix_cache import RecurrentPromptTrie, branch_request
+from qwengine_mlx.prefix_cache import (
+    RecurrentPromptTrie,
+    branch_request,
+    learn_branches,
+)
 
 
 class RecurrentPrefixTests(unittest.TestCase):
+    def test_aligned_branch_and_opt_out_reuse_chunk_checkpoint(self):
+        for shared, opt_in in ((1024, True), (2048, True), (2073, False)):
+            tokens = list(range(shared))
+            gen = SimpleNamespace(
+                request=Request(
+                    tokens + [70, 91], params=GenerationParams(speculative=opt_in)
+                ),
+                num_cached=0,
+                num_prefilled=0,
+            )
+            store = LRUPromptCache(max_size=8)
+            store._trie = RecurrentPromptTrie()
+            store._trie.add(None, tokens + [40, 9], object())
+            worker = SimpleNamespace(
+                _cache_store=store,
+                _config=SimpleNamespace(decode_concurrency=1, prefill_step_size=1024),
+                _start_prefill=lambda g: None,
+                _prefill_chunk=lambda g, n: n,
+                _waiting=[],
+            )
+            learn_branches(worker, record=True)
+            worker._start_prefill(gen)
+            self.assertEqual(
+                gen.request.checkpoints[0], (shared // 1024 * 1024, CheckpointKind.USER)
+            )
+            self.assertEqual(worker._prefill_chunk(gen, 1024), 1024)
+
     def test_divergence_from_history_or_the_next_waiting_request(self):
         shared = list(range(3091))
         first, second = (Request(shared + [i, 7, 8]) for i in (34, 56))

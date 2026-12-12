@@ -46,7 +46,7 @@ def keep_draft_context(store, drafter):
         if cache_type == "user" and 0 < len(tokens) <= 32768:
             if nbytes is None:
                 nbytes = sum(c.nbytes for c in prompt_cache)
-            tail = drafter.snapshot()
+            tail = drafter.snapshot(getattr(prompt_cache, "chunk_length", None))
             if nbytes + tail.nbytes <= store.max_bytes:
                 prompt_cache = _DraftPrefix(prompt_cache, tail)
                 nbytes += tail.nbytes
@@ -217,10 +217,11 @@ class Drafter:
     def features(self, count):
         return mx.concatenate([t.last[:, :count] for t in self.taps], axis=-1)[0]
 
-    def snapshot(self):
+    def snapshot(self, end=None):
         # At most 2.5 MiB per user checkpoint. Materialize the concatenation
         # so a slice cannot keep the whole prefill graph alive.
-        tail = mx.concatenate([t.last[:, -128:] for t in self.taps], axis=-1)[0]
+        start = -128 if end is None else max(0, end - 128)
+        tail = mx.concatenate([t.last[:, start:end] for t in self.taps], axis=-1)[0]
         mx.async_eval(tail)
         return tail
 

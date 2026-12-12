@@ -88,6 +88,7 @@ class QwenEngine(Engine):
 
     async def start(self):
         await super().start()
+        drafter, lookup_width, draft_width = self._speculation
         # MLX-LM constructs the decode queue on its worker during warm-up.
         if self._recurrent_cache:
             store = self._worker._cache_store
@@ -96,7 +97,10 @@ class QwenEngine(Engine):
                 index = RecurrentPromptTrie()
                 index._trie = store._trie._trie
                 store._trie = index
-                learn_branches(self._worker)
+                learn_branches(
+                    self._worker,
+                    record=bool(lookup_width and self._decode_buffers),
+                )
         decoding = self._worker._decoding
         if self._decode_buffers:
             decode = decoding.decode
@@ -131,7 +135,6 @@ class QwenEngine(Engine):
 
         decoding.add = add_with_budget
 
-        drafter, lookup_width, draft_width = self._speculation
         if drafter is not None:
             from .draft import keep_draft_context
 

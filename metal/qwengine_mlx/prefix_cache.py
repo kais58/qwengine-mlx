@@ -1,6 +1,8 @@
 import dataclasses
+from copy import copy, deepcopy
 
-from mlx_lm.models.cache import PromptTrie, PromptTrieResult
+import mlx.core as mx
+from mlx_lm.models.cache import CacheList, PromptTrie, PromptTrieResult
 from mlx_lm.server_v2.engine.protocol import CheckpointKind
 
 
@@ -29,8 +31,8 @@ class RecurrentPromptTrie(PromptTrie):
         return PromptTrieResult(model, None, shorter, None, matched)
 
 
-def branch_request(index, request, cached, waiting=None, *, step=1024):
-    """Save one restorable state before a long shared prefix diverges.
+def _branch_point(index, request, cached, waiting, step):
+    """Find a restorable boundary before a long shared prefix diverges.
 
     A recurrent cache cannot trim a longer entry. As in upstream c38a48e,
     use its matching path to learn a boundary during the next real prefill.
@@ -39,7 +41,7 @@ def branch_request(index, request, cached, waiting=None, *, step=1024):
     tokens = request.tokens
     end = len(tokens) - 1
     if end - cached < max(step, 1024):
-        return request
+        return None
     shared = index.search(None, tokens[:-1]).common_prefix
     if waiting is not None:
         for i, (a, b) in enumerate(zip(tokens, waiting.tokens)):
@@ -47,24 +49,75 @@ def branch_request(index, request, cached, waiting=None, *, step=1024):
                 shared = max(shared, i)
                 break
     if shared >= end or shared <= cached:
-        return request
-    # Preserve the existing prefill chunks. Splitting an MLX quantized
-    # matmul at an arbitrary page boundary can change the greedy answer.
+        return None
     position = cached + (shared - cached) // step * step
-    checkpoints = list(request.checkpoints)
     if position - cached < 1024 or any(
-        0 <= position - p < 1024 for p, _ in checkpoints
+        0 <= position - p < 1024 for p, _ in request.checkpoints
     ):
+        return None
+    return position
+
+
+def branch_request(index, request, cached, waiting=None, *, step=1024):
+    """Use an existing chunk boundary to preserve quantized matmul shapes."""
+    position = _branch_point(index, request, cached, waiting, step)
+    if position is None:
         return request
+    return _with_checkpoint(request, position)
+
+
+def _with_checkpoint(request, position):
+    checkpoints = list(request.checkpoints)
     # MLX-LM adds the terminal checkpoint implicitly only without a USER.
     user = CheckpointKind.USER
     if all(kind != user for _, kind in checkpoints):
-        checkpoints.append((end, user))
+        checkpoints.append((len(request.tokens) - 1, user))
     checkpoints.append((position, user))
     return dataclasses.replace(request, checkpoints=tuple(sorted(checkpoints)))
 
 
-def learn_branches(worker):
+class _BranchPrefix(list):
+    """The draft features end partway through the recorded prefill chunk."""
+
+    def __init__(self, cache, chunk_length):
+        super().__init__(cache)
+        self.chunk_length = chunk_length
+
+
+def _record_branch(worker, chunk, generation, room, position):
+    """Keep both states without splitting the current prompt's matmuls."""
+    from .verify import Verifier
+
+    width = position - generation.num_prefilled
+    # The worker owns all checkpoint and chunk scheduling. Use its normal
+    # method with a private model view to capture just this one chunk.
+    view = copy(worker)
+    view._model = Verifier(worker._model)
+    count = chunk.__func__(view, generation, room)
+    if count < width:  # An earlier explicit checkpoint ended this chunk.
+        view._model.commit(count)
+        return count
+
+    full = deepcopy(generation.prompt_cache)
+    view._model.commit(width)
+    prefix = _BranchPrefix(generation.prompt_cache, width)
+    generation.prompt_cache = full
+    # Store only the common prefix. Offset trimming alone leaves the
+    # divergent suffix in the backing buffers until the next write.
+    for c in prefix:
+        if isinstance(c, CacheList):
+            for kv in c.caches:
+                kv.keys, kv.values = map(mx.contiguous, kv.keys_and_values())
+    mx.async_eval([c.state for c in prefix], [c.state for c in full])
+    worker._store_cache(
+        prefix,
+        list(generation.request.tokens[:position]),
+        cache_type=CheckpointKind.USER,
+    )
+    return count
+
+
+def learn_branches(worker, *, record=False):
     store = worker._cache_store
     if (
         store.max_size < 4
@@ -73,16 +126,44 @@ def learn_branches(worker):
     ):
         return
     start = worker._start_prefill
+    step = worker._config.prefill_step_size
+    record = record and step == 1024
+    # There is only one prefill in flight, including when a client cancels.
+    position = None
 
     def start_with_branch(generation):
+        nonlocal position
+        position = None
         start(generation)
         queued = worker._waiting
-        generation.request = branch_request(
+        args = (
             store._trie,
             generation.request,
             generation.num_cached,
             queued[0].request if queued else None,
-            step=worker._config.prefill_step_size,
         )
+        if (
+            record
+            and len(generation.request.tokens) <= 32768
+            and getattr(generation.request.params, "speculative", True)
+        ):
+            position = _branch_point(*args, step=1)
+            if position and (position - generation.num_cached) % step == 0:
+                # No replay needed. In particular, the very first chunk
+                # starts without any DeltaNet state to replay from.
+                generation.request = _with_checkpoint(generation.request, position)
+                position = None
+        else:
+            generation.request = branch_request(*args, step=step)
 
     worker._start_prefill = start_with_branch
+    if record:
+        chunk = worker._prefill_chunk
+
+        def prefill_with_branch(generation, room):
+            start = generation.num_prefilled
+            if position is None or not start < position <= start + room:
+                return chunk(generation, room)
+            return _record_branch(worker, chunk, generation, room, position)
+
+        worker._prefill_chunk = prefill_with_branch
