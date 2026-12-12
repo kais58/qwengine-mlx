@@ -13,6 +13,8 @@ from huggingface_hub import snapshot_download
 from mlx import nn
 from mlx_lm.layers.common import swiglu
 
+from .kernels import kernel
+
 
 MODEL = "RadixArk/Qwen4-35B-A3B-Dflash2"
 REVISION = "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8"
@@ -102,6 +104,43 @@ def _proj(x, weight):
     return x @ weight.T
 
 
+def _top_keys(logits):
+    """Rank BF16 logits by score then by the original shortlist position."""
+    rows, n = logits.shape
+    if logits.dtype != mx.bfloat16 or not 16 <= n <= 65535:
+        raise ValueError("the packed shortlist needs 16 to 65535 BF16 logits")
+    first = True
+    while True:
+        r = min(8, (n + 31) // 32)
+        groups = (n + 32 * r - 1) // (32 * r)
+        logits = kernel("draft_top", ("x", "length"), "out")(
+            inputs=[logits, n],
+            grid=(groups * 32, rows, 1),
+            threadgroup=(128, 1, 1),
+            template=[("FIRST", first), ("R", r)],
+            output_shapes=[(rows, groups * 16)],
+            output_dtypes=[mx.uint32],
+        )[0]
+        if groups == 1:
+            return logits
+        first = False
+        n = groups * 16
+
+
+def _select_chain(keys, mapping, pred, succ, g, anchor):
+    return kernel(
+        "draft_select",
+        ("keys", "mapping", "pred", "succ", "g", "anchor", "length"),
+        "out",
+    )(
+        inputs=[keys, mapping, pred, succ, g, anchor, len(keys)],
+        grid=(512, 1, 1),
+        threadgroup=(512, 1, 1),
+        output_shapes=[(len(keys),)],
+        output_dtypes=[mx.int32],
+    )[0]
+
+
 @mx.compile
 def _conv(x, projection, base, side):
     # Two causal taps, one dynamically predicted coefficient per 16 channels.
@@ -184,6 +223,11 @@ class Drafter:
         self.project = w["candidate_selector.hidden_projection.weight"]
         self.pred = w["candidate_selector.predecessor_codebook"]
         self.succ = w["candidate_selector.successor_codebook"]
+        self.fused_selection = (
+            self.succ.shape == self.pred.shape == (248320, 256)
+            and self.project.shape == (256, 2048)
+            and mx.device_info()["device_name"] == "Apple M4 Max"
+        )
         # Restrict only the proposal head. The target always scores all tokens.
         self.vocab = vocab
         self.full_head = head.weight, head.scales, head.biases
@@ -236,13 +280,26 @@ class Drafter:
         return mx.concatenate([self.map, ids]), self._head(ids)
 
     def _select(self, hidden, anchor, supplement):
-        logits = _proj(hidden, self.head).astype(mx.float32)
+        logits = _proj(hidden, self.head)
         token_map = self.map
         if supplement is not None:
             token_map, extra = supplement
-            logits = mx.concatenate(
-                [logits, _proj(hidden, extra).astype(mx.float32)], axis=1
+            logits = mx.concatenate([logits, _proj(hidden, extra)], axis=1)
+        if (
+            self.fused_selection
+            and logits.dtype == mx.bfloat16
+            and 16 <= len(token_map) <= 65535
+            and 0 <= anchor < len(self.pred)
+        ):
+            return _select_chain(
+                _top_keys(logits),
+                token_map,
+                self.pred,
+                self.succ,
+                _proj(hidden, self.project),
+                anchor,
             )
+        logits = logits.astype(mx.float32)
         top = mx.argpartition(-logits, 15, axis=-1)[:, :16]
         scores = mx.take_along_axis(logits, top, axis=-1)
         choices = token_map[top]
