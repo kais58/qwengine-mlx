@@ -183,7 +183,7 @@ def _conv(x, projection, base, side):
 
 
 class Drafter:
-    def __init__(self, model, directory, *, bits=8, vocab=49152):
+    def __init__(self, model, directory, *, bits=8, vocab=248320):
         if directory is None:
             directory = snapshot_download(
                 MODEL,
@@ -258,7 +258,9 @@ class Drafter:
             and self.project.shape == (256, 2048)
             and mx.device_info()["device_name"] == "Apple M4 Max"
         )
-        # Restrict only the proposal head. The target always scores all tokens.
+        # By default the draft reuses the target's packed Q4 head. This
+        # covers every language without a second copy or a per-prompt gather.
+        # A smaller shortlist is only used for explicit draft experiments.
         self.vocab = vocab
         self.full_head = head.weight, head.scales, head.biases
         self.map = (
