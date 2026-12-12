@@ -137,6 +137,51 @@ class AttentionTests(unittest.TestCase):
         for width in (2, 8, 19):
             self.assertTrue(mx.array_equal(parts(width), expected).item())
 
+    def test_batch_and_width_preserve_isolated_row_bits(self):
+        # Upstream 1aa5bbd. Mix short and sparse windows, including the
+        # partially overlapping 11th block and a completely padded sequence.
+        mx.random.seed(814)
+        q, k, v = [
+            mx.random.normal((32, heads, n, 256)).astype(mx.bfloat16)
+            for heads, n in ((16, 8), (2, 3328), (2, 3328))
+        ]
+        for width in range(1, 9):
+            with self.subTest(width=width):
+                batch = 32 if width == 1 else 8
+                b = mx.arange(batch)[:, None, None]
+                t = mx.arange(width)[None, :, None]
+                s = mx.arange(2052)
+                pos = mx.where(b >= 3, 2500 + b * 20, 90 + b * 30) + t
+                blocks = s // 4
+                if width > 1:
+                    blocks = 3 * blocks + (t % 2) * (blocks == 10)
+                picked = 2048 if width == 1 else 512
+                tail = 4 * (pos // 4)
+                sparse = mx.where(s < 2048, blocks * 4, tail) + s % 4
+                tok = mx.where(b >= 3, sparse, s)
+                live = mx.where(b >= 3, (s < picked) | (s >= 2048), True)
+                valid = live & (tok <= pos) & (b != batch - 1)
+                queries = q[:batch, :, :width]
+                result = indexed_attention(queries, k[:batch], v[:batch], tok, valid)
+                mx.eval(result)
+                self.assertTrue(mx.isfinite(result).all().item())
+                self.assertTrue((result[-1] == 0).all().item())
+                for i in range(batch):
+                    rows = []
+                    for j in range(width):
+                        a, r = slice(i, i + 1), slice(j, j + 1)
+                        rows.append(
+                            indexed_attention(
+                                queries[a, :, r], k[a], v[a], tok[a, r], valid[a, r]
+                            )
+                        )
+                    expected = mx.concatenate(rows, axis=2)
+                    self.assertTrue(
+                        mx.array_equal(
+                            result[i].view(mx.uint16), expected[0].view(mx.uint16)
+                        ).item()
+                    )
+
     def test_sparse_mask_and_empty_partitions(self):
         q = mx.ones((1, 16, 1, 256), mx.bfloat16)
         k = mx.zeros((1, 2, 3072, 256), mx.bfloat16)

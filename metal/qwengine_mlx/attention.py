@@ -1,4 +1,4 @@
-"""Use fixed key partitions on short, unpadded M4 Max verification blocks."""
+"""Use fixed key partitions for M4 Max decode and short verification blocks."""
 
 import mlx.core as mx
 from mlx import nn
@@ -9,20 +9,23 @@ from .kernels import kernel
 
 def indexed_attention(q, k, v, tok, valid):
     """Read 512 selected four-token blocks and the partial block in place."""
-    rows = q.shape[2]
+    # Flatten batch and heads, leaving each sequence's time axis intact.
+    # As in upstream 1aa5bbd, other sequences never change a reduction.
+    batch, heads, rows, _ = q.shape
+    flat_heads = batch * heads
     parts, weights = kernel(
         "qsa_partial", ("q", "k", "v", "idx", "valid", "length"), ("parts", "weights")
     )(
         inputs=[q, k, v, tok, valid, k.shape[2]],
-        grid=(32 * 16, 128, rows),
+        grid=(32 * flat_heads, 128, rows),
         threadgroup=(32 if rows == 1 else 128, 1, 1),
         template=[("T", q.dtype), ("SPLITS", 128)],
-        output_shapes=[(16, rows, 128, 256), (16, rows, 128, 2)],
+        output_shapes=[(flat_heads, rows, 128, 256), (flat_heads, rows, 128, 2)],
         output_dtypes=[q.dtype, mx.float32],
     )
     return kernel("qsa_reduce", ("parts", "weights"), "out")(
         inputs=[parts, weights],
-        grid=(32 * 32, 16, rows),
+        grid=(32 * 32, flat_heads, rows),
         threadgroup=(128, 1, 1),
         template=[("T", q.dtype), ("SPLITS", 128), ("V", 8)],
         output_shapes=[q.shape],
@@ -71,7 +74,7 @@ def attend(q, k, v, start, selection):
 
 
 class MetalAttention(nn.Module):
-    """Single-user Qwen4 attention. Keep the original path for general masks."""
+    """Keep general masks and multi-user prefill on the original path."""
 
     def __init__(self, layer, *, verify=False):
         super().__init__()
@@ -90,11 +93,12 @@ class MetalAttention(nn.Module):
 
     def __call__(self, x, mask=None, cache=None):
         layer = self.base
-        width = x.shape[1]
+        batch, width, _ = x.shape
         if not (
-            x.shape[0] == 1
+            # Each query uses just over a MiB of partials. Bound scratch.
+            1 <= batch <= 32
             and x.dtype == mx.bfloat16
-            and (width == 1 or (self.verify and 2 <= width <= 8))
+            and (width == 1 or (batch == 1 and self.verify and 2 <= width <= 8))
             and cache is not None
             and type(cache[0]) in (KVCache, BatchKVCache)
             and not layer.training
@@ -109,9 +113,9 @@ class MetalAttention(nn.Module):
             or mask != "causal"
         ):
             return layer(x, mask, cache)
-        q, gate = mx.split(layer.q_proj(x).reshape(1, width, 16, -1), 2, axis=-1)
-        k = layer.k_proj(x).reshape(1, width, 2, 256)
-        v = layer.v_proj(x).reshape(1, width, 2, 256)
+        q, gate = mx.split(layer.q_proj(x).reshape(batch, width, 16, -1), 2, axis=-1)
+        k = layer.k_proj(x).reshape(batch, width, 2, 256)
+        v = layer.v_proj(x).reshape(batch, width, 2, 256)
         q = layer.rope(layer.q_norm(q).transpose(0, 2, 1, 3), offset=state.offset)
         k = layer.rope(layer.k_norm(k).transpose(0, 2, 1, 3), offset=state.offset)
         state.update_and_fetch(k, v.transpose(0, 2, 1, 3))
@@ -119,5 +123,5 @@ class MetalAttention(nn.Module):
         if selection is None:
             state.keys = mx.depends(state.keys, (cache[1].keys, cache[1].values))
         h = attend(q, state.keys, state.values, start, selection)
-        h = h.transpose(0, 2, 1, 3).reshape(1, width, 4096)
-        return layer.o_proj(h * mx.sigmoid(gate.reshape(1, width, 4096)))
+        h = h.transpose(0, 2, 1, 3).reshape(batch, width, 4096)
+        return layer.o_proj(h * mx.sigmoid(gate.reshape(batch, width, 4096)))

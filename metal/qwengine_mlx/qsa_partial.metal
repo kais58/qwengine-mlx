@@ -7,6 +7,7 @@ const uint head = thread_position_in_grid.x / 32;
 const uint split = thread_position_in_grid.y;
 const uint t = thread_position_in_grid.z;
 const uint root = head * threads_per_grid.z + t;
+const uint selection = ((head / 16) * threads_per_grid.z + t) * 2052;
 const uint offset = root * SPLITS + split;
 const uint base = (head / 8) * length * 256 + col;
 
@@ -16,7 +17,7 @@ for (uint j = 0; j < 8; j++)
 float peak = -FLT_MAX;
 float mass = 0;
 for (uint s = split; s < 2052; s += SPLITS) {
-    uint at = t * 2052 + s;
+    uint at = selection + s;
     if (!valid[at]) continue;
     uint p = base + uint(idx[at]) * 256;
     float product = 0;

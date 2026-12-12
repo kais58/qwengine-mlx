@@ -48,13 +48,36 @@ class IndexerTests(unittest.TestCase):
         layer.eval()
         fused = MetalIndexer(layer)
         self.assertTrue(fused.fused)
-        for cache in (KVCache(), BatchKVCache([0]), BatchKVCache([17])):
-            state = mx.random.normal((1, 1, 2046, 128)).astype(mx.bfloat16)
+        for batch, cache in (
+            (1, KVCache()),
+            (1, BatchKVCache([0])),
+            (1, BatchKVCache([17])),
+            (8, BatchKVCache([0, 1, 3, 4, 17, 31, 1724, 2044])),
+            (32, BatchKVCache([i * 59 for i in range(32)])),
+        ):
+            state = mx.random.normal((batch, 1, 2046, 128)).astype(mx.bfloat16)
             cache.update_and_fetch(state, state)
             other = deepcopy(cache)
             for n in (1, 1, 1, 1, 1, 1, 16, 1, 1):
-                x = mx.random.normal((1, n, 64)).astype(mx.bfloat16)
+                x = mx.random.normal((batch, n, 64)).astype(mx.bfloat16)
+                # The batched MLX matmul can change the last FP32 bit and
+                # swap adjacent keys. Require the isolated reduction order
+                # for each decode row, holding its padded context fixed.
+                isolated = []
+                if batch > 1 and n == 1 and cache._idx >= 2048:
+                    for i in range(batch):
+                        single = BatchKVCache([0])
+                        single.state = (
+                            *(a[i : i + 1] for a in cache.state[:-1]),
+                            cache._idx,
+                        )
+                        isolated.append(layer(x[i : i + 1], single))
                 expected, actual = layer(x, cache), fused(x, other)
+                if isolated:
+                    expected = tuple(
+                        mx.concatenate(list(rows))
+                        for rows in zip(*isolated, strict=True)
+                    )
                 if expected is None:
                     self.assertIsNone(actual)
                 else:
