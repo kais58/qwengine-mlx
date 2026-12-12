@@ -12,6 +12,7 @@ from .indexer import MetalIndexer
 from .kernels import kernel
 from .mapped import MappedTables
 from .ordered import OrderedLinear
+from .qmv import MetalSwitch
 from .streams import MetalStreams
 
 DEFAULT_CONTEXT = 131072
@@ -106,7 +107,10 @@ class MetalExperts(SparseMoeBlock):
         nn.Module.__init__(self)
         self.gate = block.gate
         self.top_k = block.top_k
-        self.switch_mlp = block.switch_mlp
+        switch = block.switch_mlp
+        self.switch_mlp = (
+            MetalSwitch(switch) if MetalSwitch.supports(switch) else switch
+        )
         self.shared_expert = block.shared_expert
         self.shared_expert_gate = block.shared_expert_gate
         self.train(block.training)

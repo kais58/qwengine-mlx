@@ -3,7 +3,21 @@
 // A SIMD group owns two output channels and 8 or 16 inputs per lane.
 const uint lane = thread_index_in_simdgroup;
 const uint channel = thread_position_in_grid.x / 32 * 2;
+const uint n = threads_per_grid.x / 16;
 constexpr uint E = K == 256 ? 8 : 16;
+uint count = ROWS, base_channel = channel;
+uint source[ROWS];
+if constexpr (ROUTED) {
+    const uint group = thread_position_in_grid.y * (ROWS + 2);
+    count = groups[group];
+    if (!count) return;
+    base_channel += groups[group + 1] * n;
+    #pragma unroll
+    for (uint t = 0; t < ROWS; ++t)
+        if (t < count) source[t] = groups[group + 2 + t];
+} else {
+    for (uint t = 0; t < ROWS; ++t) source[t] = t;
+}
 float partial[ROWS][2] = {};
 
 #pragma clang loop unroll(disable)
@@ -13,7 +27,7 @@ for (uint start = 0; start < K; start += 32 * E) {
     float scale[2], bias[2];
     #pragma unroll
     for (uint f = 0; f < 2; ++f) {
-        uint base = (channel + f) * K + col;
+        uint base = (base_channel + f) * K + col;
         scale[f] = float(sc[base / 64]);
         bias[f] = float(bi[base / 64]);
         #pragma unroll
@@ -26,10 +40,12 @@ for (uint start = 0; start < K; start += 32 * E) {
     }
     #pragma unroll
     for (uint t = 0; t < ROWS; ++t) {
+        if (t >= count) continue;
+        uint row = source[t] / STRIDE;
         float x[E];
         #pragma unroll
         for (uint i = 0; i < E; ++i)
-            x[i] = float(src[t * K + col + i]);
+            x[i] = float(src[row * K + col + i]);
         float total = 0;
         #pragma unroll
         for (uint i = 0; i < E; i += 4)
@@ -47,10 +63,11 @@ for (uint start = 0; start < K; start += 32 * E) {
 }
 #pragma unroll
 for (uint t = 0; t < ROWS; ++t) {
+    if (t >= count) continue;
     #pragma unroll
     for (uint f = 0; f < 2; ++f) {
         float v = simd_sum(partial[t][f]);
         if (!lane)
-            out[t * (threads_per_grid.x / 16) + channel + f] = T(v);
+            out[source[t] * n + channel + f] = T(v);
     }
 }

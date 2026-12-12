@@ -5,19 +5,7 @@ from copy import copy
 import mlx.core as mx
 from mlx import nn
 
-from .kernels import kernel
-
-
-def qmv(layer, x):
-    n = layer.weight.shape[0]
-    return kernel("verify_qmv", ("src", "w", "sc", "bi"), "out")(
-        inputs=[x, layer.weight, layer.scales, layer.biases],
-        template=[("T", x.dtype), ("K", x.shape[-1]), ("ROWS", x.shape[1])],
-        grid=(16 * n, 1, 1),
-        threadgroup=(128, 1, 1),
-        output_shapes=[(1, x.shape[1], n)],
-        output_dtypes=[x.dtype],
-    )[0]
+from .qmv import project
 
 
 class OrderedLinear(nn.Module):
@@ -47,7 +35,7 @@ class OrderedLinear(nn.Module):
         if x.ndim != 3 or x.shape[0] != 1 or not 2 <= x.shape[1] <= 8:
             return layer(x)
         if self.fused and x.dtype == mx.bfloat16:
-            return qmv(layer, x)
+            return project(layer, x)
         n = x.shape[1]
         inputs = x.reshape(n, 1, -1)
         if self.quantized:
