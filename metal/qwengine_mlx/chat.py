@@ -12,7 +12,7 @@ from mlx_lm.server_v2.api import app
 from mlx_lm.server_v2.api.openai import route, schema
 from mlx_lm.server_v2.engine.core import Engine
 
-from .prefix_cache import RecurrentPromptTrie
+from .prefix_cache import RecurrentPromptTrie, learn_branches
 from .reasoning import thinking_limit, thinking_processor
 
 
@@ -94,6 +94,7 @@ class QwenEngine(Engine):
                 index = RecurrentPromptTrie()
                 index._trie = store._trie._trie
                 store._trie = index
+                learn_branches(self._worker)
         decoding = self._worker._decoding
         if self._decode_buffers:
             decode = decoding.decode
