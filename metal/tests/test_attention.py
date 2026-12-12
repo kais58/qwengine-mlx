@@ -101,6 +101,42 @@ class AttentionTests(unittest.TestCase):
             )
             self.assertTrue(mx.array_equal(actual, individual[:, :, order]).item())
 
+    def test_alternating_block_lists_and_odd_final_row(self):
+        # Port upstream 8971c01's 19-row cursor-refill fixture. Metal uses
+        # BF16 keys and values and a 512-block table with a validity mask.
+        mx.random.seed(3101)
+        q, k, v = [
+            mx.random.normal((1, heads, n, 256)).astype(mx.bfloat16)
+            for heads, n in ((16, 19), (2, 4096), (2, 4096))
+        ]
+        offset = mx.arange(19)[:, None]
+        s = mx.arange(2052)
+        blocks = 2 * (s // 4) + offset % 2
+        position = 3101 + offset
+        tok = mx.where(s < 2048, 4 * blocks, 4 * (position // 4)) + s % 4
+        valid = (s < 4 * 37) | ((s >= 2048) & (tok <= position))
+
+        def parts(width):
+            return mx.concatenate(
+                [
+                    indexed_attention(
+                        q[:, :, i : i + width],
+                        k,
+                        v,
+                        tok[None, i : i + width],
+                        valid[None, i : i + width],
+                    )
+                    for i in range(0, 19, width)
+                ],
+                axis=2,
+            )
+
+        expected = parts(1)
+        self.assertTrue(mx.isfinite(expected).all().item())
+        self.assertTrue((expected != 0).any().item())
+        for width in (2, 8, 19):
+            self.assertTrue(mx.array_equal(parts(width), expected).item())
+
     def test_sparse_mask_and_empty_partitions(self):
         q = mx.ones((1, 16, 1, 256), mx.bfloat16)
         k = mx.zeros((1, 2, 3072, 256), mx.bfloat16)
