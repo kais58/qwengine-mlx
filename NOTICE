@@ -56,7 +56,38 @@ No model weights are included in this source distribution. The Qwen4-35B-A3B
 base weights and the Integral-Inference/Qwen4-35B-A3B-NVFP4 quantization
 carry their own licenses and notices.
 
-Apple Silicon modifications (kais58/qwengine-mlx): MLX backend, Metal PLE address
-calculation and gated residual stream reduction, CLI and local HTTP serving.
+Apple Silicon modifications (kais58/qwengine-mlx) include an MLX backend, Metal
+PLE addressing, residual mixing, Gated DeltaNet, expert and sparse attention
+kernels, CLI and local HTTP serving. The prefix checkpoints, DFlash2 proposals
+and prompt continuation verification adapt ideas from the CUDA implementations
+in satellitedown/qwengine and totally-tim/qwengine-dual-sparks. The optional
+RadixArk/Qwen4-35B-A3B-Dflash2 checkpoint is distributed separately.
 MLX-LM (https://github.com/ml-explore/mlx-lm) is a separately installed MIT
 licensed dependency. The Qwen4 model implementation comes from PR 2140.
+
+The MLX attention and quantized projection kernels follow reduction orders
+used in MLX (https://github.com/ml-explore/mlx). The attention module adapts
+the Qwen4 projection sequence in MLX-LM. The cold greedy benchmark adapts
+check_spec.py from totally-tim/qwengine-dual-sparks under Apache-2.0.
+
+MIT License
+
+Copyright © 2023 Apple Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

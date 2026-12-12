@@ -11,6 +11,7 @@ from copy import copy
 import mlx.core as mx
 from mlx_lm.models.cache import CacheList
 
+from .attention import MetalAttention
 from .delta import MetalDelta
 
 
@@ -51,6 +52,8 @@ class Verifier:
         for layer in self.model.layers:
             if layer.layer_type == "linear_attention":
                 layer.linear_attn = MetalDelta(layer.linear_attn, self.steps)
+            elif isinstance(layer.self_attn, MetalAttention):
+                layer.self_attn = MetalAttention(layer.self_attn.base, verify=True)
             if layer.ple is not None:
                 rec = _RecordPLE(layer.ple)
                 layer.ple = rec
