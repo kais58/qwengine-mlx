@@ -6,7 +6,7 @@ import mlx.core as mx
 from mlx_lm.models.cache import BatchKVCache, KVCache
 from mlx_lm.models.qwen4_exp.layers import QSAIndexer
 
-from qwengine_mlx.indexer import MetalIndexer, block_scores
+from qwengine_mlx.indexer import MetalIndexer, block_scores, selected_positions
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
@@ -27,6 +27,30 @@ class IndexerTests(unittest.TestCase):
             self.assertTrue(
                 mx.array_equal(expected, block_scores(q, data, pad, n)).item()
             )
+
+    def test_verification_uses_only_keys_visible_at_each_prefix(self):
+        mx.random.seed(319)
+        for start in (2048, 2051, 16378):
+            pad = mx.array([0, 7, 751])
+            q = mx.random.normal((3, 4, 8, 128))
+            data = mx.random.normal((3, 1, start + 97, 128)).astype(mx.bfloat16)
+            individual = []
+            for j in range(8):
+                n = start + j + 1
+                scores = block_scores(q[:, :, j : j + 1], data, pad, n)
+                individual.append(selected_positions(scores, pad, n))
+            for width in range(2, 9):
+                with self.subTest(offset=start, width=width):
+                    n = start + width
+                    scores = block_scores(q[:, :, :width], data, pad, n)
+                    tok, valid = selected_positions(scores, pad, n)
+                    ids, mask = (
+                        mx.concatenate(list(v), axis=1)
+                        for v in zip(*individual[:width], strict=True)
+                    )
+                    # An invalid tail may clamp to a later buffer position.
+                    self.assertTrue(mx.array_equal(valid, mask).item())
+                    self.assertTrue(mx.all((tok == ids) | ~mask).item())
 
     def test_indices_mask_and_cache_match_mlx(self):
         mx.random.seed(21)
