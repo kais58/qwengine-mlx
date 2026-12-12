@@ -1,9 +1,10 @@
 // Reuse a Q4 weight tile across the verification rows while preserving
 // the single-input affine MLX qmv scale, bias and summation order.
-// A SIMD group owns two output channels and 8 or 16 inputs per lane.
+// A SIMD group owns two outputs, either adjacent channels or a gate/up
+// pair for one channel. Each lane handles 8 or 16 inputs.
 const uint lane = thread_index_in_simdgroup;
-const uint channel = thread_position_in_grid.x / 32 * 2;
-const uint n = threads_per_grid.x / 16;
+const uint channel = thread_position_in_grid.x / 32 * (GATED ? 1 : 2);
+const uint n = threads_per_grid.x / (GATED ? 32 : 16);
 constexpr uint E = K == 256 ? 8 : 16;
 uint count = ROWS, base_channel = channel;
 uint source[ROWS];
@@ -27,12 +28,13 @@ for (uint start = 0; start < K; start += 32 * E) {
     float scale[2], bias[2];
     #pragma unroll
     for (uint f = 0; f < 2; ++f) {
-        uint base = (base_channel + f) * K + col;
-        scale[f] = float(sc[base / 64]);
-        bias[f] = float(bi[base / 64]);
+        const uint base = (base_channel + (GATED ? 0 : f)) * K + col;
+        const bool up = GATED && f == 1;
+        scale[f] = float((up ? us : sc)[base / 64]);
+        bias[f] = float((up ? ub : bi)[base / 64]);
         #pragma unroll
         for (uint i = 0; i < E / 8; ++i) {
-            uint bits = w[base / 8 + i];
+            uint bits = (up ? uw : w)[base / 8 + i];
             #pragma unroll
             for (uint j = 0; j < 8; ++j)
                 decoded[f][8 * i + j] = float((bits >> (4 * j)) & 15);
@@ -64,10 +66,18 @@ for (uint start = 0; start < K; start += 32 * E) {
 #pragma unroll
 for (uint t = 0; t < ROWS; ++t) {
     if (t >= count) continue;
-    #pragma unroll
-    for (uint f = 0; f < 2; ++f) {
-        float v = simd_sum(partial[t][f]);
-        if (!lane)
-            out[source[t] * n + channel + f] = T(v);
+    T first = T(simd_sum(partial[t][0]));
+    T second = T(simd_sum(partial[t][1]));
+    if (!lane) {
+        uint index = source[t] * n + channel;
+        if constexpr (GATED) {
+            // Preserve both BF16 roundings of SiLU before multiplying up.
+            auto p = 1 / (1 + metal::precise::exp(metal::abs(first)));
+            T weight = T(first < 0 ? p : 1 - p);
+            out[index] = (first * weight) * second;
+        } else {
+            out[index] = first;
+            out[index + 1] = second;
+        }
     }
 }
