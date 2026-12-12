@@ -6,7 +6,7 @@ import mlx.core as mx
 from huggingface_hub import snapshot_download
 from mlx import nn
 from mlx_lm import load
-from mlx_lm.models.qwen4_exp.layers import _keep_last
+from mlx_lm.models.qwen4_exp.layers import SparseMoeBlock, _keep_last
 
 from .mapped import MappedTables
 
@@ -15,12 +15,12 @@ MODEL = "mlx-community/Qwen4-35B-A3B-4bit-text"
 REVISION = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=5)
 def _kernel(name, inputs, output):
     return mx.fast.metal_kernel(
         name=f"qwengine_{name}",
         input_names=list(inputs),
-        output_names=[output],
+        output_names=[output] if isinstance(output, str) else list(output),
         source=files(__package__).joinpath(f"{name}.metal").read_text(),
     )
 
@@ -83,6 +83,62 @@ def stream_mix(logits, normed, streams):
     )[0]
 
 
+def combine_experts(routed, weights, shared, gate):
+    return _kernel("experts", ("routed", "weights", "shared", "gate"), "out")(
+        inputs=[routed, weights, shared, gate],
+        template=[("T", shared.dtype)],
+        grid=(2048, shared.shape[1], 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[shared.shape],
+        output_dtypes=[shared.dtype],
+    )[0]
+
+
+class MetalExperts(SparseMoeBlock):
+    """Keep MLX-LM routing, projections and activation. Fuse the final blend."""
+
+    def __init__(self, block):
+        nn.Module.__init__(self)
+        self.gate = block.gate
+        self.top_k = block.top_k
+        self.switch_mlp = block.switch_mlp
+        self.shared_expert = block.shared_expert
+        self.shared_expert_gate = block.shared_expert_gate
+        self.train(block.training)
+
+    def __call__(self, x):
+        if (
+            x.ndim != 3
+            or x.shape[0] != 1
+            or x.shape[1] > 8
+            or x.shape[2] != 2048
+            or x.dtype != mx.bfloat16
+            or self.top_k != 8
+        ):
+            return super().__call__(x)
+        logits = self.gate(x.astype(mx.float32))
+        idx = mx.stop_gradient(mx.argpartition(-logits, 7, axis=-1)[..., :8])
+        weights = mx.softmax(mx.take_along_axis(logits, idx, axis=-1), axis=-1)
+        return combine_experts(
+            self.switch_mlp(x, idx),
+            weights,
+            self.shared_expert(x),
+            self.shared_expert_gate(x),
+        )
+
+
+def activate_mix(down):
+    rows = down.shape[1]
+    return _kernel("activate", ("down",), ("low", "inject"))(
+        inputs=[down],
+        template=[("T", down.dtype)],
+        grid=(260, rows, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(1, rows, 256), (1, rows, 4)],
+        output_dtypes=[down.dtype, down.dtype],
+    )
+
+
 def project_mix(layer, x, normed):
     rows = x.shape[1]
     return _kernel(
@@ -125,17 +181,21 @@ class MetalGatedResidual(nn.Module):
     def __call__(self, hyper):
         normed = self.hc_norm(hyper)
         down = self.input_mix_weight_down(normed)
-        x = nn.silu(down[..., : self.lowrank] / self.hc)
         if (
             self.fused
-            and x.ndim == 3
-            and x.shape[0] == 1
-            and 1 <= x.shape[1] <= 8
-            and x.dtype == mx.bfloat16
+            and down.ndim == 3
+            and down.shape[0] == 1
+            and 1 <= down.shape[1] <= 8
+            and down.dtype == mx.bfloat16
         ):
-            mixed = project_mix(self.input_mix_weight_up, x, normed)
-        else:
-            mixed = stream_mix(self.input_mix_weight_up(x), normed, self.hc)
+            if self.use_combine:
+                x, inject = activate_mix(down)
+                return project_mix(self.input_mix_weight_up, x, normed), inject
+            return project_mix(
+                self.input_mix_weight_up, nn.silu(down / self.hc), normed
+            )
+        x = nn.silu(down[..., : self.lowrank] / self.hc)
+        mixed = stream_mix(self.input_mix_weight_up(x), normed, self.hc)
         if self.use_combine:
             return mixed, 2 * mx.sigmoid(down[..., self.lowrank :] / self.hc)
         return mixed
@@ -161,6 +221,8 @@ def load_engine(model_dir=None, ple="mmap"):
             mx.eval(router.weight)
         layer.attn_hyper_connection = MetalGatedResidual(layer.attn_hyper_connection)
         layer.mlp_hyper_connection = MetalGatedResidual(layer.mlp_hyper_connection)
+        if layer.mlp_hyper_connection.fused and isinstance(layer.mlp, SparseMoeBlock):
+            layer.mlp = MetalExperts(layer.mlp)
         if layer.ple is not None:
             embedding = layer.ple.ple_embedding
             mapped = (

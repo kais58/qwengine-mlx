@@ -2,7 +2,13 @@ import unittest
 
 import mlx.core as mx
 from mlx import nn
-from qwengine_mlx.backend import project_mix, row_ids, stream_mix
+from qwengine_mlx.backend import (
+    activate_mix,
+    combine_experts,
+    project_mix,
+    row_ids,
+    stream_mix,
+)
 
 
 class KernelTests(unittest.TestCase):
@@ -18,6 +24,26 @@ class KernelTests(unittest.TestCase):
                 expected = stream_mix(up(x), normed, 4)
                 actual = project_mix(up, x, normed)
                 self.assertTrue(mx.array_equal(expected, actual).item())
+
+    def test_mixer_activations_and_shared_expert(self):
+        mx.random.seed(76)
+        for n in (1, 4, 8, 128):
+
+            def sample(*shape):
+                return mx.random.normal((1, n, *shape)).astype(mx.bfloat16)
+
+            down = sample(260)
+            low, inject = activate_mix(down)
+            self.assertTrue(mx.array_equal(low, nn.silu(down[..., :256] / 4)).item())
+            self.assertTrue(
+                mx.array_equal(inject, 2 * mx.sigmoid(down[..., 256:] / 4)).item()
+            )
+            expert, h, g = sample(8, 2048), sample(2048), sample(1)
+            w = mx.softmax(mx.random.normal((1, n, 8)), axis=-1)
+            actual = combine_experts(expert, w, h, g)
+            result = (expert * w[..., None]).sum(-2).astype(h.dtype)
+            expected = result + mx.sigmoid(g) * h
+            self.assertTrue(mx.array_equal(actual, expected).item())
 
     def test_hash_across_eos_and_chunk_boundary(self):
         # Full-width products catch accidental 32-bit Metal arithmetic.
