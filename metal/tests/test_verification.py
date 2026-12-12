@@ -390,6 +390,7 @@ class VerificationTests(unittest.TestCase):
         row = VerifiedRow(self.model, gen, None, {}, draft, 0, 8)
         row.model = model
         row.tokens.extend(range(98))
+        row.draft_helped = True
         row._pause(97)
         self.assertEqual(row.retry_at, 289)
         for i in range(98, 289):
@@ -406,8 +407,13 @@ class VerificationTests(unittest.TestCase):
         row._pause(323)
         self.assertEqual(row.retry_at, 323 + 384)
 
-    def test_early_misses_retry_only_for_the_answer_after_thinking(self):
-        for budget, retry in ((None, None), (2048, 2049)):
+    def test_retry_requires_prior_success_even_across_a_reasoning_boundary(self):
+        for helped, budget, retry in (
+            (False, None, None),
+            (False, 2048, None),
+            (True, 2048, 2049),
+            (True, None, 2192),
+        ):
             gen = SimpleNamespace(
                 request=SimpleNamespace(tokens=[3, 9], text_state="text"),
                 prompt_cache=[],
@@ -417,9 +423,10 @@ class VerificationTests(unittest.TestCase):
             )
             row = VerifiedRow(self.model, gen, None, {}, Mock(), 0, 8)
             row.budget = budget
-            row._pause(47)
+            row.draft_helped = helped
+            row._pause(2000)
             self.assertEqual(row.retry_at, retry)
-            self.assertEqual(row.drafter is None, budget is None)
+            self.assertEqual(row.drafter is None, not helped)
 
     def test_prompt_only_lookahead_stops_at_reasoning_budget(self):
         prefix = list(range(17))

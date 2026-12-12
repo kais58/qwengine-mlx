@@ -264,6 +264,7 @@ class VerifiedRow:
         self.retry_at = None
         self.retry_delay = 0
         self.last_probe = 0
+        self.draft_helped = False
         self.tail = deque(maxlen=128)
         self.features = None
         if drafter:
@@ -355,15 +356,15 @@ class VerifiedRow:
         """A difficult passage needn't disable drafting the rest of a file."""
         self.features = self.kv = None
         limit = self.generation.max_tokens
-        if self.sampler is None and limit > 512:
-            # Back off after repeated short probes. If even the beginning
-            # was unpredictable, retry only after the reasoning budget.
+        if self.draft_helped and self.sampler is None and limit > 512:
+            # Back off after repeated short probes. An answer that was
+            # consistently unpredictable stays on the ordinary decoder.
             self.retry_delay = (
                 192
                 if not self.retry_delay or i - self.last_probe > 192
                 else min(1024, 2 * self.retry_delay)
             )
-            retry = i + self.retry_delay if i >= 96 else limit
+            retry = i + self.retry_delay
             if self.budget is not None and i < self.budget:
                 retry = min(retry, self.budget + 1)
             if retry + 192 < limit:
@@ -410,6 +411,10 @@ class VerifiedRow:
         self._capture(i, count)
         if not lookup:
             self.recent.append(count)
+            # On M4 Max a neural pass takes about three serial steps.
+            # Require a full profitable window before enabling retries.
+            if len(self.recent) == self.recent.maxlen and sum(self.recent) >= 48:
+                self.draft_helped = True
             if (
                 len(self.recent) == self.recent.maxlen
                 and sum(self.recent) < 40
