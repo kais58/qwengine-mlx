@@ -1,0 +1,80 @@
+"""Single-row Qwen4 verification with exact truncation of the recurrent state.
+
+A rejected suffix must disappear from all four kinds of history. KV pairs can
+trim offsets. PLE and the two short convolutions need windows ending at the
+accepted prefix. DeltaNet needs a replay of just the accepted recurrence, from
+the original FP32 state and the projected values of this very block.
+"""
+
+from copy import copy
+
+import mlx.core as mx
+from mlx_lm.models.cache import CacheList
+
+from .delta import MetalDelta
+
+
+class _RecordPLE:
+    def __init__(self, ple):
+        self.layer = copy(ple)
+        self.eos = ple.ple_embedding.eos_token_id
+        self.window = ple.short_conv_state_len
+        self.conv = ple.conv1d
+
+    def __call__(self, h, ids, cache, *, mask):
+        self.cache = cache
+        self.encoded = mx.concatenate([cache[3], ids ^ self.eos], axis=1)
+        self.layer.conv1d = self._capture
+        try:
+            return self.layer(h, ids, cache, mask=mask)
+        finally:
+            self.layer.conv1d = self.conv
+
+    def _capture(self, inputs):
+        self.inputs = inputs
+        return self.conv(inputs)
+
+    def truncate(self, count):
+        self.cache[2] = mx.contiguous(self.inputs[:, count : count + self.window])
+        self.cache[3] = mx.contiguous(self.encoded[:, count : count + 2])
+
+
+class Verifier:
+    """One cheap view of the target per request. Shares weights, never mutates modules."""
+
+    def __init__(self, model):
+        self.model = copy(model)
+        self.model.model = copy(model.model)
+        self.model.model.layers = [copy(layer) for layer in model.layers]
+        self.steps = []
+        self.ple = []
+        for layer in self.model.layers:
+            if layer.layer_type == "linear_attention":
+                layer.linear_attn = MetalDelta(layer.linear_attn, self.steps)
+            if layer.ple is not None:
+                rec = _RecordPLE(layer.ple)
+                layer.ple = rec
+                self.ple.append(rec)
+
+    def __call__(self, ids, cache):
+        if self.steps or ids.shape[0] != 1:
+            raise ValueError("finish the previous single-row verification first")
+        self.cache = cache
+        self.width = ids.shape[1]
+        return self.model(ids, cache=cache)
+
+    def commit(self, count):
+        if not self.steps or not 1 <= count <= self.width:
+            raise ValueError("expected a nonempty prefix of the current block")
+        if count < self.width:
+            for c in self.cache:
+                if isinstance(c, CacheList):
+                    c.trim(self.width - count)
+            for step in self.steps:
+                step.truncate(count)
+            for ple in self.ple:
+                ple.truncate(count)
+        self.cache = None
+        self.steps.clear()
+        for ple in self.ple:
+            ple.cache = ple.inputs = ple.encoded = None

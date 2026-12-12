@@ -1,0 +1,504 @@
+"""Single-row target verification, with the normal MLX-LM text reader."""
+
+import re
+from collections import deque
+from contextlib import nullcontext
+
+import mlx.core as mx
+
+from .reasoning import thinking_limit, thinking_processor
+from .verify import Verifier
+
+
+class Lookup:
+    """Continue matching runs from this request's prompt only.
+
+    The most recent match is only a proposal. As in upstream d2de7ef a
+    confident continuation bypasses the neural drafter entirely. Ramp up
+    only after a probe matched and the next anchor agrees with the source.
+    """
+
+    def __init__(self, prompt, width, tokenizer=None):
+        self.prompt = list(prompt)
+        self.tokenizer = tokenizer
+        self.width = width
+        self.index = {}
+        for i in range(6, len(prompt)):
+            self.index.setdefault(tuple(prompt[i - 6 : i]), []).append(i)
+        self.continuation = self.origin = None
+        self.anchor = None
+        self.hints = None
+        self.change = None
+        self.edits = {}
+
+    def _learn(self, tokens, pos):
+        """Infer a short substitution after the target rejoined the source."""
+        old_at, new_at = self.change
+        self.change = None
+        p = self.prompt
+        if not (6 < pos - old_at <= 48 and 6 < len(tokens) - new_at <= 48):
+            return
+        old_end, new_end = pos, len(tokens)
+        while (
+            old_end > old_at
+            and new_end > new_at
+            and p[old_end - 1] == tokens[new_end - 1]
+        ):
+            old_end -= 1
+            new_end -= 1
+        old = p[old_at:old_end]
+        new = tokens[new_at:new_end]
+        if not (1 <= len(old) <= 16 and 1 <= len(new) <= 16):
+            return
+        # A local change to a number rarely means every occurrence in the
+        # file should change. A longer quoted expression is less ambiguous.
+        if (
+            self.tokenizer is not None
+            and self.tokenizer.decode(old).strip().isdecimal()
+        ):
+            return
+        self._remember(pos, old, new)
+        if self.tokenizer is not None:
+            # A name may tokenize differently after a dot, space or open
+            # bracket. Generalize only a complete identifier substitution.
+            a, b = (
+                re.fullmatch(r"(\W*)([A-Za-z_]\w+)", self.tokenizer.decode(t))
+                for t in (old, new)
+            )
+            if a and b and a[1] == b[1]:
+                self._spellings(pos, a[2], b[2])
+
+    def _spellings(self, pos, before, after):
+        for prefix in ("", " ", ".", "(", "["):
+            old, new = (
+                self.tokenizer.encode(prefix + term, add_special_tokens=False)
+                for term in (before, after)
+            )
+            if old and new:
+                self._remember(pos, old, new)
+
+    def _quoted_terms(self, pos):
+        """Two inline code spans around one fenced file may suggest a patch.
+
+        Only use the hint when exactly one of the terms exists in the file.
+        As with learned substitutions, the target can reject it at any point.
+        """
+        if self.tokenizer is None or len(self.prompt) < 128:
+            return
+        pieces = self.tokenizer.decode(self.prompt).split("```")
+        if len(pieces) != 3:
+            return
+        before, source, after = pieces
+        terms = re.findall(r"`([^`\n]{1,80})`", before + "\n" + after)
+        if len(terms) == 2 and terms[0] in source and terms[1] not in source:
+            self._spellings(pos, *terms)
+
+    def _remember(self, pos, old, new):
+        p = self.prompt
+        # Skip common fragments. Record future source positions, never a
+        # global rewrite. A mismatch with a later proposal clears the hints.
+        matches = []
+        for i in range(pos, len(p) - len(old) + 1):
+            if p[i] == old[0] and p[i : i + len(old)] == old:
+                if matches and i < matches[-1] + len(old):
+                    continue
+                matches.append(i)
+                if len(matches) > 32:
+                    return
+        for i in matches:
+            overlaps = [
+                j for j, (n, _) in self.edits.items() if j < i + len(old) and j + n > i
+            ]
+            if any(self.edits[j][0] >= len(old) for j in overlaps):
+                continue
+            for j in overlaps:
+                del self.edits[j]
+            if len(self.edits) >= 128:
+                return
+            self.edits[i] = (len(old), new)
+
+    def _copy(self, pos, end, cap):
+        # A replacement can have a different token count. Map every proposal
+        # position and its bonus back to the original prompt for re-alignment.
+        # Finish before an edit that would straddle the current block, so
+        # that the next proposal can include the whole edit.
+        for at, (n, _) in self.edits.items():
+            if pos + 1 < at <= end < at + n:
+                end = at - 1
+        self.source = list(range(pos, end + 1))
+        proposal = self.prompt[pos:end]
+        right = end
+        for at in sorted(self.edits, reverse=True):
+            length, replacement = self.edits[at]
+            if pos <= at and at + length <= right:
+                j = at - pos
+                proposal[j : j + length] = replacement
+                self.source[j : j + length] = [None] * len(replacement)
+                right = at
+        limit = min(cap, len(proposal))
+        while limit > 1 and self.source[limit] is None:
+            limit -= 1
+        return proposal[:limit]
+
+    def _breakpoints(self, start):
+        """Terms quoted in the instruction hint at where a copied file changes.
+
+        Consider the longest repeated spans in a short instruction. Ambiguous
+        or very common matches carry little information. Only shorten a block,
+        never infer the replacement or decide which tokens are accepted.
+        """
+        if not 2 <= start <= 256 or self.width < 128:
+            return ()
+        p = self.prompt
+        high, positions = 1, []
+        for size in range(2, min(start, 32) + 1):
+            terms = {tuple(p[i : i + size]) for i in range(start - size + 1)}
+            if size == 2:
+                # A match near the end cannot shorten a block and may just
+                # be the chat template closing the user turn.
+                search = range(start, len(p) - 64)
+            else:
+                search = positions
+            found = [i for i in search if tuple(p[i : i + size]) in terms]
+            if not found:
+                break
+            high, positions = size, found
+        if len(positions) > 8:
+            return ()
+        if high == 2 and len(positions) > 2:
+            terms = {tuple(p[i : i + 2]) for i in positions}
+            if len(terms) > 1:
+                return ()
+        return tuple(i + high + 12 for i in positions)
+
+    def propose(self, tokens, room):
+        pos = self.continuation
+        confident = pos is not None
+        if pos is None:
+            matches = self.index.get(tuple(tokens[-6:]))
+            if not matches:
+                return []
+            pos = matches[-1]
+            if self.anchor is not None:
+                previous, length = self.anchor
+                advance = len(tokens) - length
+                if advance < 48:
+                    wanted = previous + advance
+                    pos = min(matches, key=lambda i: abs(i - wanted))
+                    if abs(pos - wanted) > 24:
+                        return []
+                    confident = abs(pos - wanted) <= 4
+                    if self.change:
+                        self._learn(tokens, pos)
+            if self.hints is None:
+                self._quoted_terms(pos)
+                self.hints = self._breakpoints(pos - (len(tokens) - len(self.prompt)))
+        self.origin = len(tokens)
+        width = self.width if confident else min(64, self.width)
+        end = min(len(self.prompt), pos + min(room, width) - 1)
+        if confident and self.hints:
+            for hint in self.hints:
+                if pos + 32 < hint and hint + 64 < end:
+                    if any(hint - 48 <= at < hint for at in self.edits):
+                        continue
+                    end = hint
+                    break
+        return self._copy(pos, end, min(room, width) - 1)
+
+    def observe(self, proposal, accepted):
+        self.continuation = None
+        if not proposal:
+            return
+        last = self.source[len(accepted) - 1]
+        if last is None:
+            self.edits.clear()
+            self.change = None
+            return
+        end = last + 1
+        if len(accepted) >= 16:
+            self.anchor = (end, self.origin + len(accepted))
+            self.change = (
+                (last, self.anchor[1] - 1)
+                if last < len(self.prompt) and accepted[-1] != self.prompt[last]
+                else None
+            )
+        if (
+            len(accepted) == len(proposal) + 1
+            and end <= len(self.prompt)
+            and accepted[-1] == self.prompt[end - 1]
+        ):
+            self.continuation = end
+
+
+def accepted_count(proposed, predicted, eos):
+    """A block predicts one correction (or bonus) beyond the matching tokens."""
+    if len(predicted) != len(proposed) + 1:
+        raise ValueError("expected a bonus token")
+    for i, token in enumerate(proposed):
+        if predicted[i] != token or token in eos:
+            return i + 1
+    return len(predicted)
+
+
+class VerifiedRow:
+    def __init__(
+        self,
+        model,
+        generation,
+        tokenizer,
+        limits,
+        drafter,
+        lookup_width,
+        draft_width,
+        sampler=None,
+    ):
+        self.model = model
+        self.generation = generation
+        self.cache = generation.prompt_cache
+        self.verify = Verifier(model)
+        self.sampler = sampler
+        self.drafter = drafter
+        self.draft_width = draft_width
+        self.kv = [None] * 5
+        self.recent = deque(maxlen=16)
+        self.features = None
+        if drafter:
+            self.features = getattr(self.cache, "draft_tail", None)
+            if generation.num_computed:
+                fresh = drafter.features(generation.num_computed)
+                # Only concatenate adjacent spans. The tap can hold less
+                # than the whole prefill when MLX processed several chunks.
+                if self.features is not None and len(fresh) == generation.num_computed:
+                    fresh = mx.concatenate([self.features, fresh])[-2048:]
+                self.features = fresh
+        self.limits = limits
+        request = generation.request
+        self.tokens = list(request.tokens)
+        self.supplement = drafter.supplement(self.tokens) if drafter else None
+        self.start = len(self.tokens)
+        self.lookup = (
+            Lookup(request.tokens, lookup_width, tokenizer) if lookup_width else None
+        )
+        self.pending = None
+        self.tokenizer = tokenizer
+        self.budget = None
+        if request.text_state == "reasoning":
+            self.budget = thinking_limit(
+                generation.max_tokens, getattr(request.params, "thinking_budget", None)
+            )
+        self.eos = generation.eos_token_ids
+
+    def _scope(self, width):
+        if width <= 8 and len(self.tokens) + width <= 32768 and self.limits:
+            limits = self.limits
+            if width > 1:
+                block = {"MLX_MAX_OPS_PER_BUFFER": 220, "MLX_MAX_MB_PER_BUFFER": 320}
+                limits = {k: block[k] for k in self.limits}
+            return mx.config.scoped_update(**limits)
+        return nullcontext()
+
+    def _choose(self, logits, i):
+        if self.budget is not None:
+            if i == self.budget:
+                process = thinking_processor(self.tokenizer, self.start, self.budget)
+                logits = process(mx.array(self.tokens), logits)
+            elif i > self.budget:
+                logits[..., self.tokenizer.think_start_id] = -float("inf")
+        if self.sampler is None:
+            return mx.argmax(logits, axis=-1).astype(mx.int32)
+        # Draw independently from the target at every proposed prefix. Only
+        # consume draws up to and including the first mismatch. Each consumed
+        # draw therefore conditioned on the actual prefix. No draft scores
+        # enter the distribution and no rejected draw affects acceptance.
+        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+        return self.sampler(logprobs).astype(mx.int32)
+
+    def _single(self, token, i):
+        result = self._choose(self.model(token.reshape(1, 1), cache=self.cache)[0], i)
+        mx.async_eval(result)
+        return result
+
+    def _ordinary(self, i, room, can_pipeline):
+        # One-step lookahead hides graph construction behind the previous
+        # GPU step. Drain it before launching a block or forcing a delimiter.
+        with self._scope(1):
+            current = self.pending
+            if current is None:
+                current = self._single(mx.array(self.tokens[-1]), i)
+            self.pending = None
+            if can_pipeline and room > 1:
+                self.pending = self._single(current, i + 1)
+            return [current.item()]
+
+    def _capture(self, count):
+        if not self.drafter:
+            return
+        part = self.drafter.features(count)
+        self.features = (
+            part
+            if self.features is None
+            else mx.concatenate([self.features, part])[-2048:]
+        )
+
+    def _block(self, i, room, lookup):
+        width = 1 + len(lookup) if lookup else min(room, self.draft_width)
+        with self._scope(width):
+            anchor = self.tokens[-1]
+            if lookup:
+                proposal = mx.array(lookup)
+            else:
+                proposal = self.drafter.propose(
+                    self.kv,
+                    anchor,
+                    self.features,
+                    len(self.tokens) - 1,
+                    width,
+                    self.supplement,
+                )
+                self.features = None
+            ids = mx.concatenate([mx.array([anchor]), proposal.astype(mx.int32)])
+            if not lookup:
+                # Overlap the draft GPU pass with construction of the target graph.
+                mx.async_eval(ids)
+            logits = self.verify(ids[None], self.cache)
+            chosen = self._choose(logits[0], i)
+            mx.eval(chosen, proposal)
+            predicted = chosen.tolist()
+            count = accepted_count(lookup or proposal.tolist(), predicted, self.eos)
+            self.verify.commit(count)
+        self._capture(count)
+        if not lookup:
+            self.recent.append(count)
+            if (
+                len(self.recent) == self.recent.maxlen
+                and sum(self.recent) < 40
+                and (self.budget is None or i > self.budget or i + 64 < self.budget)
+            ):
+                self.drafter = None
+                self.features = None
+                self.kv = None
+                self.supplement = None
+        return predicted[:count]
+
+    def advance(self):
+        i = len(self.tokens) - self.start
+        room = self.generation.max_tokens - i
+        if i == self.budget:
+            self.recent.clear()
+        if self.budget is not None and i <= self.budget:
+            room = min(room, max(1, self.budget - i))
+        lookup = []
+        if self.lookup and i > 0 and room > 1:
+            lookup = self.lookup.propose(self.tokens, room)
+        block = i > 0 and room >= 2 and (lookup or self.drafter)
+        if block and self.pending is None:
+            out = self._block(i, room, lookup)
+            if lookup:
+                self.lookup.observe(lookup, out)
+        else:
+            if self.lookup:
+                self.lookup.continuation = None
+            out = self._ordinary(i, room, not self.drafter and not block)
+            self._capture(1)
+        self.tokens.extend(out)
+        return out
+
+    def checkpoint(self):
+        # The pending prediction, if any, already consumed the final token.
+        # A cancellation or stop string inside a block must never publish a
+        # cache containing the unconsumed suffix.
+        if self.generation.num_generated != len(self.tokens) - self.start:
+            return None
+        if self.pending is None:
+            self.model.model(mx.array([[self.tokens[-1]]]), cache=self.cache)
+        mx.eval([c.state for c in self.cache])
+        return self.cache, self.tokens
+
+
+class SpeculativeDecoding:
+    """Delegate unsupported requests unchanged, using MLX-LM's own sampler."""
+
+    def __init__(
+        self, base, model, tokenizer, limits, drafter, lookup_width, draft_width
+    ):
+        self.base = base
+        self.model = model
+        self.tokenizer = tokenizer
+        self.limits = limits
+        self.drafter = drafter
+        self.lookup_width = lookup_width
+        self.draft_width = draft_width
+        self.row = None
+        self.dropped = None
+
+    @property
+    def is_empty(self):
+        return self.row is None and self.dropped is None and self.base.is_empty
+
+    @property
+    def is_full(self):
+        return self.row is not None or self.base.is_full
+
+    def __contains__(self, generation):
+        return (
+            self.row and generation is self.row.generation
+        ) or generation in self.base
+
+    def add(self, generation, *, sampler, logits_processors):
+        request = generation.request
+        params = request.params
+        if (
+            not getattr(params, "speculative", True)
+            or params.xtc_probability != 0
+            or params.logprobs is not None
+            or logits_processors
+            or generation.max_tokens < 32
+            or (len(request.tokens) > 2048 and generation.max_tokens < 256)
+            or len(request.tokens) + generation.max_tokens > 32768
+            or (not self.drafter and len(request.tokens) < 128)
+        ):
+            return self.base.add(
+                generation, sampler=sampler, logits_processors=logits_processors
+            )
+        sampled = params.temperature != 0
+        width = self.lookup_width
+        if sampled and (params.top_p < 1 or params.top_k):
+            # MLX sorts entire vocabulary rows for nucleus sampling. Limit
+            # concurrent sorts when a long, confident copy is predicted.
+            width = min(width, 128)
+        self.row = VerifiedRow(
+            self.model,
+            generation,
+            self.tokenizer,
+            self.limits,
+            self.drafter,
+            width,
+            self.draft_width,
+            sampler=sampler if sampled else None,
+        )
+        generation.prompt_cache = None
+
+    def decode(self):
+        if self.row is None:
+            return self.base.decode()
+        row = self.row
+        tokens = row.advance()
+        # The worker reads each token and drops the row at a stop, even if
+        # several verified tokens arrived together in the same MLX step.
+        return ((row.generation, token, ()) for token in tokens if self.row is row)
+
+    def drop(self, generation):
+        if self.row is None:
+            return self.base.drop(generation)
+        self.dropped, self.row = self.row, None
+
+    def remove_dropped(self):
+        if self.dropped is None:
+            return self.base.remove_dropped()
+        row, self.dropped = self.dropped, None
+        pair = row.checkpoint()
+        return [pair] if pair else []
+
+    def close(self):
+        self.dropped = self.row = None
+        self.base.close()
