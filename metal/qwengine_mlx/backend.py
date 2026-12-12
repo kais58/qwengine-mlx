@@ -15,7 +15,7 @@ MODEL = "mlx-community/Qwen4-35B-A3B-4bit-text"
 REVISION = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
 
 
-@lru_cache(maxsize=5)
+@lru_cache(maxsize=6)
 def _kernel(name, inputs, output):
     return mx.fast.metal_kernel(
         name=f"qwengine_{name}",
@@ -83,6 +83,17 @@ def stream_mix(logits, normed, streams):
     )[0]
 
 
+def select_experts(logits):
+    shape = (*logits.shape[:-1], 8)
+    return _kernel("route", ("logits",), ("indices", "top"))(
+        inputs=[logits],
+        grid=(32, logits.size // 256, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[shape, shape],
+        output_dtypes=[mx.uint32, mx.float32],
+    )
+
+
 def combine_experts(routed, weights, shared, gate):
     return _kernel("experts", ("routed", "weights", "shared", "gate"), "out")(
         inputs=[routed, weights, shared, gate],
@@ -95,7 +106,7 @@ def combine_experts(routed, weights, shared, gate):
 
 
 class MetalExperts(SparseMoeBlock):
-    """Keep MLX-LM routing, projections and activation. Fuse the final blend."""
+    """Select eight experts and blend their outputs with the shared expert."""
 
     def __init__(self, block):
         nn.Module.__init__(self)
@@ -114,11 +125,13 @@ class MetalExperts(SparseMoeBlock):
             or x.shape[2] != 2048
             or x.dtype != mx.bfloat16
             or self.top_k != 8
+            or self.gate.weight.shape != (256, 2048)
+            or self.gate.weight.dtype != mx.float32
         ):
             return super().__call__(x)
         logits = self.gate(x.astype(mx.float32))
-        idx = mx.stop_gradient(mx.argpartition(-logits, 7, axis=-1)[..., :8])
-        weights = mx.softmax(mx.take_along_axis(logits, idx, axis=-1), axis=-1)
+        idx, scores = select_experts(logits)
+        weights = mx.softmax(scores, axis=-1)
         return combine_experts(
             self.switch_mlp(x, idx),
             weights,

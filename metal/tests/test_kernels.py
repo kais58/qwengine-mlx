@@ -7,11 +7,30 @@ from qwengine_mlx.backend import (
     combine_experts,
     project_mix,
     row_ids,
+    select_experts,
     stream_mix,
 )
 
 
 class KernelTests(unittest.TestCase):
+    def test_expert_order_including_ties(self):
+        mx.random.seed(917)
+        shape = (1, 8, 256)
+        for logits in (
+            mx.random.normal(shape),
+            mx.random.randint(-8, 8, shape).astype(mx.float32),
+            mx.zeros(shape),
+            mx.where(mx.arange(256) % 32 == 1, 1.0, -1.0)[None, None, :],
+        ):
+            ids, top = select_experts(logits)
+            expected = mx.argpartition(-logits, 7, axis=-1)[..., :8]
+            self.assertTrue(mx.array_equal(ids, expected).item())
+            self.assertTrue(
+                mx.array_equal(
+                    top, mx.take_along_axis(logits, expected, axis=-1)
+                ).item()
+            )
+
     @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
     def test_fused_projection_and_mix(self):
         mx.random.seed(4)
