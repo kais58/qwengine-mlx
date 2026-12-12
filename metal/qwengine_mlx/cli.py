@@ -18,6 +18,8 @@ from .options import (
 )
 from .reasoning import thinking_limit, thinking_processor
 
+CLI_PREFILL = 256
+
 
 def positive(value):
     n = int(value)
@@ -66,8 +68,12 @@ def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
     )
     with wired_limit(model, [mx.default_stream(mx.gpu)]):
         start = time.perf_counter()
-        for i in range(0, len(tokens) - 1, 1024):
-            part = tokens[i : min(i + 1024, len(tokens) - 1)]
+        # Splitting the same prompt into different matrix shapes can change
+        # the cache before the first target prediction. Preserve the CLI's
+        # native boundaries when matching its greedy answers.
+        chunk = CLI_PREFILL if args.match_greedy else 1024
+        for i in range(0, len(tokens) - 1, chunk):
+            part = tokens[i : min(i + chunk, len(tokens) - 1)]
             model.model(mx.array([part]), cache=cache)
             mx.eval([c.state for c in cache])
         row = VerifiedRow(
@@ -131,7 +137,7 @@ def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, process
         max_tokens=args.max_new,
         sampler=sampler,
         logits_processors=processors,
-        prefill_step_size=256,
+        prefill_step_size=CLI_PREFILL,
     )
     first = next(stream, None)
     if first is None:

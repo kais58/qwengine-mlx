@@ -9,7 +9,7 @@ from mlx_lm.server_v2 import settings
 from mlx_lm.server_v2.api import app
 
 from qwengine_mlx import chat
-
+from qwengine_mlx.cli import verified_stream
 from qwengine_mlx.reasoning import thinking_limit, thinking_processor
 
 
@@ -61,6 +61,36 @@ class ThinkingBudgetTests(unittest.TestCase):
         self.assertEqual(self.scores(prompt, [2, 4], 2), ordinary)
         self.assertEqual(self.scores(prompt, [4, 4, 2], 2), ordinary)
         self.assertEqual(self.scores(prompt, [2, 1], 2)[4], -float("inf"))
+
+    def test_verified_cli_leaves_anchor_and_preserves_greedy_chunks(self):
+        calls = []
+        model = SimpleNamespace(
+            make_cache=list, model=lambda ids, cache: calls.append(ids[0].tolist())
+        )
+        tokenizer = SimpleNamespace(
+            detokenizer=SimpleNamespace(finalize=lambda: None, last_segment=""),
+            eos_token_ids=[2],
+        )
+        tokens = list(range(1100))
+        for match, sizes in [(True, [256, 256, 256, 256, 75]), (False, [1024, 75])]:
+            args = SimpleNamespace(
+                max_new=2,
+                thinking_budget=None,
+                match_greedy=match,
+                prompt_lookup=64,
+                draft_width=8,
+            )
+            calls.clear()
+            with (
+                patch("mlx_lm.generate.wired_limit"),
+                patch("qwengine_mlx.speculative.VerifiedRow") as row,
+            ):
+                row.return_value.advance.return_value = [2]
+                (reply,) = verified_stream(model, tokenizer, tokens, args, None, False)
+                self.assertEqual(reply.finish_reason, "stop")
+            self.assertEqual([len(part) for part in calls], sizes)
+            self.assertEqual(sum(calls, []), tokens[:-1])
+            self.assertTrue(row.call_args.args[1].is_prefilled)
 
 
 class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
