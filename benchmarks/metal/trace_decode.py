@@ -206,7 +206,7 @@ def forecast_caps(drafter, request, tokens, features):
     return np.array(caps, dtype=np.uint16)
 
 
-async def collect(checkpoint, draft, dest, audit, proposals):
+async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=False):
     model, tokenizer, ctx = load_engine(checkpoint, "gpu")
     mx.set_cache_limit(1024**3)
     config = EngineConfig(
@@ -255,7 +255,9 @@ async def collect(checkpoint, draft, dest, audit, proposals):
                     request = from_messages(
                         tokenizer,
                         msg(PROMPTS[kind]),
-                        params=GenerationParams(temperature=0.0, max_tokens=384),
+                        params=GenerationParams(
+                            temperature=0.0, max_tokens=384, match_greedy=match_greedy
+                        ),
                         template_kwargs={
                             "enable_thinking": None,
                             "reasoning_effort": effort,
@@ -347,6 +349,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("checkpoint", type=Path)
     p.add_argument("--dflash-dir", type=Path)
+    p.add_argument("--match-greedy", action="store_true")
     p.add_argument(
         "--proposals",
         type=Path,
@@ -361,8 +364,15 @@ if __name__ == "__main__":
     args = p.parse_args()
     if args.proposals and not args.dflash_dir:
         p.error("--proposals requires --dflash-dir")
+    if args.match_greedy and not args.dflash_dir:
+        p.error("--match-greedy requires --dflash-dir")
     asyncio.run(
         collect(
-            args.checkpoint, args.dflash_dir, args.output, args.audit, args.proposals
+            args.checkpoint,
+            args.dflash_dir,
+            args.output,
+            args.audit,
+            args.proposals,
+            match_greedy=args.match_greedy,
         )
     )

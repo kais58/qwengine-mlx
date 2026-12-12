@@ -143,6 +143,8 @@ class LookupTests(unittest.TestCase):
         default = GenerationParams()
         for params, n, limit, processors in [
             (GenerationParams(speculative=False), 150, 256, []),
+            (GenerationParams(match_greedy=True, temperature=0.0), 150, 256, []),
+            (GenerationParams(match_greedy=True, temperature=0.7), 150, 256, []),
             (GenerationParams(xtc_probability=0.5), 150, 256, []),
             (GenerationParams(logprobs=1), 150, 256, []),
             (default, 150, 256, [object()]),

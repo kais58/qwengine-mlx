@@ -24,6 +24,11 @@ def decode_buffers(gpu_ple, concurrency):
 
 
 def add_speculation_options(p):
+    p.add_argument(
+        "--match-greedy",
+        action="store_true",
+        help="use single-token arithmetic in greedy verification (up to 8 rows)",
+    )
     source = p.add_mutually_exclusive_group()
     source.add_argument(
         "--dflash",
@@ -53,6 +58,8 @@ def add_speculation_options(p):
 
 
 def check_speculation(p, args):
+    if args.match_greedy and not (args.dflash or args.dflash_dir or args.prompt_lookup):
+        p.error("--match-greedy requires a draft or --prompt-lookup")
     if args.prompt_lookup and not 2 <= args.prompt_lookup <= 1024:
         p.error("--prompt-lookup needs 2 to 1024 rows or 0 to disable")
     if args.dflash or args.dflash_dir or args.prompt_lookup:

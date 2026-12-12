@@ -11,6 +11,7 @@ from .delta import MetalDelta
 from .indexer import MetalIndexer
 from .kernels import kernel
 from .mapped import MappedTables
+from .ordered import OrderedLinear
 from .streams import MetalStreams
 
 DEFAULT_CONTEXT = 131072
@@ -202,7 +203,9 @@ class MetalGatedResidual(nn.Module):
                 x, inject = activate_mix(down)
             else:
                 x = nn.silu(down / self.hc)
-            if down.shape[1] <= 8:
+            if down.shape[1] <= 8 and not isinstance(
+                self.input_mix_weight_up, OrderedLinear
+            ):
                 mixed = project_mix(self.input_mix_weight_up, x, normed)
             else:
                 mixed = stream_mix(self.input_mix_weight_up(x), normed, self.hc)

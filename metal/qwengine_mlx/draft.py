@@ -7,6 +7,7 @@ code or draft tokenizer is used. Every proposal still requires verification.
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import mlx.core as mx
 from huggingface_hub import snapshot_download
@@ -74,7 +75,13 @@ class _Tap(nn.Module):
     def __init__(self, mixer):
         super().__init__()
         self.mixer = mixer
-        self.last = None
+        # The ordinary path and its single-row arithmetic view share this
+        # output slot even though their projection modules are different.
+        self._capture = SimpleNamespace(last=None)
+
+    @property
+    def last(self):
+        return self._capture.last
 
     @property
     def hc_norm(self):
@@ -83,7 +90,7 @@ class _Tap(nn.Module):
     def __call__(self, h, normed=None):
         x, inject = self.mixer(h, normed)
         # Do not register captured activations as module parameters.
-        object.__setattr__(self, "last", x[:, -WINDOW:])
+        self._capture.last = x[:, -WINDOW:]
         return x, inject
 
 

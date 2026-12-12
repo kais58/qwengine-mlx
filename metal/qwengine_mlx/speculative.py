@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import mlx.core as mx
 
 from .reasoning import thinking_limit, thinking_processor
-from .verify import Verifier
+from .verify import Verifier, supports_ordered
 
 
 class Lookup:
@@ -289,7 +289,11 @@ class VerifiedRow:
         self.model = model
         self.generation = generation
         self.cache = generation.prompt_cache
-        self.verify = Verifier(model)
+        params = getattr(generation.request, "params", None)
+        match = getattr(params, "match_greedy", False)
+        if match:
+            lookup_width = min(8, lookup_width)
+        self.verify = Verifier(model, match_greedy=match)
         self.sampler = sampler
         self.drafter = drafter
         self.draft_width = draft_width
@@ -532,6 +536,10 @@ class SpeculativeDecoding:
         params = request.params
         if (
             not getattr(params, "speculative", True)
+            or (
+                getattr(params, "match_greedy", False)
+                and (params.temperature != 0 or not supports_ordered(self.model))
+            )
             or params.xtc_probability != 0
             or params.logprobs is not None
             or logits_processors

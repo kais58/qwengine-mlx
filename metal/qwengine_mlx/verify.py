@@ -13,6 +13,23 @@ from mlx_lm.models.cache import CacheList
 
 from .attention import MetalAttention
 from .delta import MetalDelta
+from .ordered import ordered
+
+
+def supports_ordered(model):
+    """The supported target uses M4 Max attention and a BF16 affine Q4 head."""
+    head = getattr(model, "lm_head", None)
+    return (
+        getattr(head, "bits", None) == 4
+        and head.group_size == 64
+        and head.mode == "affine"
+        and head.scales.dtype == mx.bfloat16
+        and all(
+            isinstance(layer.self_attn, MetalAttention)
+            for layer in model.layers
+            if layer.layer_type == "full_attention"
+        )
+    )
 
 
 class _RecordPLE:
@@ -43,10 +60,16 @@ class _RecordPLE:
 class Verifier:
     """One cheap view of the target per request. Shares weights, never mutates modules."""
 
-    def __init__(self, model):
+    def __init__(self, model, *, match_greedy=False):
         self.model = copy(model)
         self.model.model = copy(model.model)
         self.model.model.layers = [copy(layer) for layer in model.layers]
+        self.match_greedy = match_greedy
+        if match_greedy:
+            body = self.model.model
+            body.layers = [ordered(layer) for layer in body.layers]
+            body.hyper_connection_mixer = ordered(body.hyper_connection_mixer)
+            self.model.lm_head = ordered(model.lm_head)
         self.steps = []
         self.ple = []
         for layer in self.model.layers:
@@ -60,6 +83,8 @@ class Verifier:
                 self.ple.append(rec)
 
     def __call__(self, ids, cache):
+        if self.match_greedy and ids.shape[1] > 8:
+            raise ValueError("single-row verification arithmetic supports up to 8 rows")
         if self.steps or ids.shape[0] != 1:
             raise ValueError("finish the previous single-row verification first")
         self.cache = cache

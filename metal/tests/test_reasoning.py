@@ -78,6 +78,7 @@ class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
             reasoning_effort="high",
             thinking_budget=12,
             speculative=False,
+            match_greedy=True,
             max_completion_tokens=1,
             max_tokens=128,
         )
@@ -90,4 +91,6 @@ class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(per_request.config.default_params.thinking_budget, 12)
         self.assertFalse(per_request.config.default_params.speculative)
         self.assertTrue(state.config.default_params.speculative)
+        self.assertTrue(per_request.config.default_params.match_greedy)
+        self.assertFalse(state.config.default_params.match_greedy)
         self.assertIsNone(state.config.default_params.thinking_budget)

@@ -116,7 +116,7 @@ def compare(reference, rows, trial):
             raise ValueError(f"greedy text or prompt length changed at task {i}")
 
 
-async def collect(checkpoint, draft, trial, lookup=0):
+async def collect(checkpoint, draft, trial, lookup=0, *, match_greedy=False):
     import mlx.core as mx
     from mlx_lm.server_v2.chat.rendering import from_messages
     from mlx_lm.server_v2.settings import EngineConfig
@@ -185,7 +185,9 @@ async def collect(checkpoint, draft, trial, lookup=0):
                     tokenizer,
                     [dict(role="user", content=text)],
                     params=GenerationParams(
-                        temperature=0.0, max_tokens=80 if warm else TOKENS
+                        temperature=0.0,
+                        max_tokens=80 if warm else TOKENS,
+                        match_greedy=match_greedy,
                     ),
                     template_kwargs={
                         "enable_thinking": None,
@@ -242,11 +244,14 @@ if __name__ == "__main__":
     p.add_argument("--dflash-dir", type=Path)
     p.add_argument("--reference", type=Path)
     p.add_argument("--prompt-lookup", type=int, default=0)
+    p.add_argument("--match-greedy", action="store_true")
     p.add_argument("--trial", type=int, default=1)
     args = p.parse_args()
     prompts(args.trial)
     if args.reference and not args.dflash_dir:
         p.error("--reference requires --dflash-dir")
+    if args.match_greedy and not args.dflash_dir:
+        p.error("--match-greedy requires --dflash-dir")
     if args.prompt_lookup and (
         not args.dflash_dir or not 2 <= args.prompt_lookup <= 1024
     ):
@@ -255,7 +260,13 @@ if __name__ == "__main__":
         ref = [json.loads(line) for line in args.reference.read_text().splitlines()]
         validate(ref, args.trial, speculative=False)
     answers = asyncio.run(
-        collect(args.checkpoint, args.dflash_dir, args.trial, args.prompt_lookup)
+        collect(
+            args.checkpoint,
+            args.dflash_dir,
+            args.trial,
+            args.prompt_lookup,
+            match_greedy=args.match_greedy,
+        )
     )
     for row in answers:
         print(json.dumps(row))

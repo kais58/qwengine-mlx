@@ -81,7 +81,10 @@ def main():
         tokenizer=tokenizer,
         config=settings.ServerConfig(
             model_id="qwen4",
-            default_params=GenerationParams(thinking_budget=args.thinking_budget),
+            default_params=GenerationParams(
+                thinking_budget=args.thinking_budget,
+                match_greedy=args.match_greedy,
+            ),
             template_kwargs={"enable_thinking": None, "reasoning_effort": "off"},
         ),
     )

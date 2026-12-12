@@ -20,11 +20,13 @@ from .reasoning import thinking_limit, thinking_processor
 class GenerationParams(settings.GenerationParams):
     thinking_budget: int | None = None
     speculative: bool = True
+    match_greedy: bool = False
 
 
 class ChatRequest(schema.ChatRequest):
     thinking_budget: int | None = pydantic.Field(default=None, ge=0)
     speculative: bool | None = None
+    match_greedy: bool | None = None
 
 
 router = fastapi.APIRouter(route_class=route.OpenAIRoute)
@@ -37,7 +39,7 @@ async def chat_completions(
 ):
     params = state.config.default_params
     overrides = body.model_dump(
-        include={"thinking_budget", "speculative"}, exclude_none=True
+        include={"thinking_budget", "speculative", "match_greedy"}, exclude_none=True
     )
     if overrides:
         params = dataclasses.replace(params, **overrides)

@@ -46,7 +46,9 @@ def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
     request = Request(
         tokens,
         params=GenerationParams(
-            max_tokens=args.max_new, thinking_budget=args.thinking_budget
+            max_tokens=args.max_new,
+            thinking_budget=args.thinking_budget,
+            match_greedy=args.match_greedy,
         ),
         text_state="reasoning" if thinking else None,
     )
@@ -106,7 +108,13 @@ def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
 
 
 def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, processors):
-    if (drafter or args.prompt_lookup) and len(tokens) + args.max_new <= 32768:
+    from .verify import supports_ordered
+
+    if (
+        (drafter or args.prompt_lookup)
+        and len(tokens) + args.max_new <= 32768
+        and (not args.match_greedy or supports_ordered(model))
+    ):
         yield from verified_stream(model, tokenizer, tokens, args, drafter, thinking)
         return
     limits = (
