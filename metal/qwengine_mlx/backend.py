@@ -7,6 +7,7 @@ from mlx_lm import load
 from mlx_lm.models.qwen4_exp.layers import SparseMoeBlock, _keep_last
 
 from .delta import MetalDelta
+from .indexer import MetalIndexer
 from .kernels import kernel
 from .mapped import MappedTables
 from .streams import MetalStreams
@@ -236,6 +237,8 @@ def load_engine(model_dir=None, ple="mmap"):
             layer.mlp = MetalExperts(layer.mlp)
         if layer.mlp_hyper_connection.fused and layer.layer_type == "linear_attention":
             layer.linear_attn = MetalDelta(layer.linear_attn)
+        elif layer.mlp_hyper_connection.fused and layer.layer_type == "full_attention":
+            layer.self_attn.indexer = MetalIndexer(layer.self_attn.indexer)
         if layer.ple is not None:
             embedding = layer.ple.ple_embedding
             mapped = (
