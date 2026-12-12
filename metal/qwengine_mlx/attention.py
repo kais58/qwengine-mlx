@@ -17,8 +17,9 @@ def indexed_attention(q, k, v, tok, valid):
         "qsa_partial", ("q", "k", "v", "idx", "valid", "length"), ("parts", "weights")
     )(
         inputs=[q, k, v, tok, valid, k.shape[2]],
-        grid=(32 * flat_heads, 128, rows),
-        threadgroup=(32 if rows == 1 else 128, 1, 1),
+        # A SIMD group handles two adjacent heads sharing one KV head.
+        grid=(32 * (flat_heads // 2), 128, rows),
+        threadgroup=(64, 1, 1),
         template=[("T", q.dtype), ("SPLITS", 128)],
         output_shapes=[(flat_heads, rows, 128, 256), (flat_heads, rows, 128, 2)],
         output_dtypes=[q.dtype, mx.float32],
