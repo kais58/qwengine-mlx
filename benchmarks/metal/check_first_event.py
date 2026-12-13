@@ -31,7 +31,7 @@ from replay_wide import POLICIES, cold_target, verify  # noqa: E402
 from restart_suite import digest, open_requests  # noqa: E402
 
 
-def segments(row):
+def segments(row, *, max_width=WIDTH):
     """Bound the pre-event work and form segments with no asynchronous tail."""
     seen = pending = False
     start = at = ns = 0
@@ -46,7 +46,7 @@ def segments(row):
         )
         require(
             at == offset
-            and 1 <= kept <= width <= min(WIDTH, N - at)
+            and 1 <= kept <= width <= min(max_width, N - at)
             and elapsed > 0
             and (not seen or signal),
             "bad coverage or nonmonotone marker",
