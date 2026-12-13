@@ -133,6 +133,8 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         engine = SimpleNamespace(submit=None, updates=updates)
         text, values, tokens = "", [], []
         async for update in ToolReply(engine, tokenizer, tools).updates(0):
+            if not tokens:
+                self.assertEqual(update.events[0].delta.content, prose)
             for part in update.events:
                 tokens.extend(part.token_ids)
                 body, calls = parser.parse(part.delta)
@@ -175,6 +177,20 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
             visible, calls = await self.collect(FinishReason.EOS, between=text)
             self.assertIn(text, visible)
             self.assertEqual(calls, [])
+
+    async def test_short_literal_prefix_survives_closed_tool_calls(self):
+        # Upstream 2e685d5 and 0d18fff. MLX receives a dedicated opener
+        # token. No part of an earlier literal belongs to the function.
+        for fragment in ("<", "<t", "</"):
+            for separator in " \t\r\n":
+                prose = "For x" + fragment + separator
+                with self.subTest(prose=prose):
+                    self.assertEqual(
+                        await self.collect(
+                            FinishReason.EOS, last_closed=True, prose=prose
+                        ),
+                        (prose, [1, 2]),
+                    )
 
     async def test_keep_untrusted_suffixes_literal(self):
         for kwargs in ({"prose": "Example: "}, {"second": "xyz"}):

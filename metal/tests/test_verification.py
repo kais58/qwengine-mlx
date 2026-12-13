@@ -534,6 +534,25 @@ class LookupTests(unittest.TestCase):
                     near = None
                 self.assertEqual(lookup._match(seen, wanted), near)
 
+    def test_nearby_lookup_bounds_work_even_with_many_repeated_keys(self):
+        # Upstream 2e685d5. The MLX index keeps just the latest endpoint.
+        # After a mismatch at most 49 nearby slices need to be checked.
+        class CountingPrompt(list):
+            reads = 0
+
+            def __getitem__(self, key):
+                self.reads += 1
+                return super().__getitem__(key)
+
+        sequence = list(range(6))
+        prompt = (sequence + [42]) * 16000
+        lookup = Lookup(prompt, 128)
+        lookup.prompt = CountingPrompt(prompt)
+        self.assertEqual(lookup._match(sequence, None), len(prompt) - 1)
+        self.assertEqual(lookup.prompt.reads, 0)
+        self.assertEqual(lookup._match(sequence, 70000), 69999)
+        self.assertLessEqual(lookup.prompt.reads, 49)
+
     def test_equal_distance_uses_earlier_match_and_checks_both_endpoints(self):
         sequence = list(range(6))
         prompt = (sequence + [7] * 42) * 2

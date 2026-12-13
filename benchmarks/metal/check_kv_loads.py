@@ -134,7 +134,7 @@ def check_variants():
             tests = unittest.defaultTestLoader.discover(
                 str(root), pattern="test_attention.py"
             )
-            if tests.countTestCases() < 7:
+            if tests.countTestCases() < 8:
                 raise RuntimeError("missing mask tests")
             result = unittest.TextTestRunner().run(tests)
             if not result.wasSuccessful() or result.skipped:

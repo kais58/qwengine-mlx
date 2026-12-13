@@ -1,4 +1,6 @@
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import mlx.core as mx
 from mlx import nn
@@ -6,6 +8,7 @@ from mlx_lm.layers.recurrent import normalize_qk
 from mlx_lm.models.qwen4_exp.layers import MLP
 
 from qwengine_mlx.backend import (
+    MetalExperts,
     activate_mix,
     combine_experts,
     project_mix,
@@ -178,6 +181,55 @@ class KernelTests(unittest.TestCase):
                 )
         shared.down_proj = nn.QuantizedLinear(512, 2048, bias=True, bits=4)
         self.assertFalse(supports_shared_down(shared))
+
+    @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+    def test_fused_shared_projection_dispatch_and_fallbacks(self):
+        # Upstream 3d4e1b1. Exercise both ends of the Mac dispatch range,
+        # including a real Q4 shared projection. The routed part is fixed.
+        mx.random.seed(3401)
+        shared = MLP(2048, 512)
+        nn.quantize(shared, group_size=64, bits=4)
+        shared.set_dtype(mx.bfloat16)
+        gate = nn.Linear(2048, 1, bias=False)
+        gate.set_dtype(mx.bfloat16)
+        block = MetalExperts(
+            SimpleNamespace(
+                gate=nn.Linear(2048, 256, bias=False),
+                top_k=8,
+                switch_mlp=lambda x, ids: mx.broadcast_to(
+                    x[..., None, :], (*ids.shape, 2048)
+                ),
+                shared_expert=shared,
+                shared_expert_gate=gate,
+                training=False,
+            )
+        )
+        self.assertEqual(
+            block.fuse_down, mx.device_info()["device_name"] == "Apple M4 Max"
+        )
+        x = mx.random.normal((1, 1025, 2048)).astype(mx.bfloat16)
+        for width, training, fused in (
+            (128, False, False),
+            (129, False, True),
+            (129, True, False),
+            (1024, False, True),
+            (1025, False, False),
+        ):
+            with self.subTest(width=width, training=training):
+                block.train(training)
+                block.fuse_down = False
+                expected = block(x[:, :width])
+                block.fuse_down = True
+                with patch(
+                    "qwengine_mlx.backend.shared_down", wraps=shared_down
+                ) as down:
+                    actual = block(x[:, :width])
+                self.assertEqual(down.call_count, int(fused))
+                self.assertTrue(
+                    mx.array_equal(
+                        actual.view(mx.uint16), expected.view(mx.uint16)
+                    ).item()
+                )
 
     def test_mixer_activations_and_shared_expert(self):
         mx.random.seed(76)

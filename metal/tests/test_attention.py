@@ -223,6 +223,38 @@ class AttentionTests(unittest.TestCase):
             mx.array_equal(ref[:, :, :1].view(mx.uint16), out.view(mx.uint16)).item()
         )
 
+    def test_masked_queries_cannot_poison_live_partners(self):
+        # Upstream 30f78b6. Leave live positions on either side of a hole,
+        # skip an entire pair, and end the first sequence with a masked tail.
+        mx.random.seed(30786)
+        q = mx.random.normal((2, 16, 65, 256)).astype(mx.bfloat16)
+        k = mx.random.normal((2, 2, 2052, 256)).astype(mx.bfloat16)
+        v = mx.random.normal(k.shape).astype(mx.bfloat16)
+        for width in (2, 9, 17, 64, 65):
+            with self.subTest(width=width):
+                rows = mx.arange(width)[None, :]
+                live = mx.where(
+                    mx.arange(2)[:, None] == 0,
+                    (rows > 0) & ((rows < 3) | (rows > 5)) & (rows != width - 1),
+                    rows != 1,
+                )
+                idx = mx.broadcast_to(mx.arange(2052), (2, width, 2052))
+                valid = idx < 2048 + (rows % 4)[..., None]
+                queries = q[:, :, :width]
+                keep = live[:, None, :, None]
+                ref = indexed_attention(queries, k, v, idx, valid)
+                actual = indexed_attention(
+                    mx.where(keep, queries, mx.nan), k, v, idx, valid & live[..., None]
+                )
+                expected = mx.where(keep, ref, 0)
+                self.assertTrue(mx.isfinite(actual).all().item())
+                self.assertTrue((expected != 0).any().item())
+                self.assertTrue(
+                    mx.array_equal(
+                        actual.view(mx.uint16), expected.view(mx.uint16)
+                    ).item()
+                )
+
     def test_changed_suffix_and_truncation_keep_sparse_prefix_bits(self):
         from qwengine_mlx.indexer import block_scores, selected_positions
 
