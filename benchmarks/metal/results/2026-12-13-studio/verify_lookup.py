@@ -117,9 +117,9 @@ def earlier(tag, checkpoint, series="lookup"):
             )
 
 
-def validate_stream(row):
+def validate_stream(row, *, temperature=0):
     assert row["status"] == 200 and row["stream_checked"] and not row.get("error")
-    assert not row.get("temperature", 0) and row["effort"] == "off"
+    assert row.get("temperature", 0) == temperature and row["effort"] == "off"
     times = [row["start"], *row["events"], row["end"]]
     assert len(times) >= 4 and times == sorted(times)
     assert 0 <= times[0] <= times[1] < times[-1] < float("inf")
