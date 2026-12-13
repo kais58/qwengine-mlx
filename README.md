@@ -63,6 +63,18 @@ For ordinary generation with the M4 Max kernels, add `--ple gpu`. To use the com
 - **Matching greedy answers.** Use `--match-greedy` or send `"match_greedy":true` with `"temperature":0`. On the supported M4 Max this keeps single-token reduction order, including BF16 ties. It adapts the neural verification width to draft confidence and limits both kinds of proposal to eight rows, which trades away much of the speed on long copies. Other devices and non-greedy requests use the ordinary decoder in this mode. Compare from the same prompt state. Reusing a different checkpoint can change the result.
 - **Disabling speculation.** Omit both proposal options, or send `"speculative":false` in a chat request to bypass speculative decoding on a running server. Checking several positions together changes floating-point rounding and can change an entire answer. The switch selects the ordinary decoder and still permits reuse of shared prompt states.
 
+For a server that matches greedy generation by default, add `--match-greedy` to the combined launch command above. Clients can opt into larger verification blocks for one file rewrite by sending `"match_greedy":false`. Subsequent requests without this field use the server default. In the OpenAI Python client, pass the field in `extra_body`.
+
+```python
+response = client.chat.completions.create(
+    model="qwen4",
+    messages=[{"role": "user", "content": f"Rename row_ids to ngram_rows and return the whole file.\n\n{source}"}],
+    temperature=0,
+    max_tokens=4096,
+    extra_body={"match_greedy": False},
+)
+```
+
 Both proposal sources require GPU-resident embeddings and one active decoder. The CLI also requires `--greedy`. The server can sample and falls back to ordinary decoding for log probabilities, XTC, incompatible logits processors, requests below 32 output tokens, tool calls capped at 128 tokens or fewer, replies under 256 tokens to prompts over 2,048 tokens, and requests whose input plus output allowance exceeds 32,768 tokens. The normal 131,072-token context remains available. Neural proposals pause when too few agree with the target. On long greedy replies the decoder can try again with recent context.
 
 ## Mac Studio measurements

@@ -94,6 +94,36 @@ class ThinkingBudgetTests(unittest.TestCase):
 
 
 class RequestBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_copy_override_leaves_default_greedy_matching_intact(self):
+        config = settings.ServerConfig(
+            model_id="qwen4", default_params=chat.GenerationParams(match_greedy=True)
+        )
+        state = app.ServerState(
+            engine=SimpleNamespace(config=settings.EngineConfig()),
+            tokenizer=None,
+            config=config,
+        )
+        for options, expected in (
+            ({}, True),
+            ({"match_greedy": False}, False),
+            ({}, True),
+        ):
+            request = chat.ChatRequest(
+                messages=[{"role": "user", "content": "Edit this file."}],
+                temperature=0,
+                max_tokens=4096,
+                **options,
+            )
+            with patch.object(
+                chat.route, "chat_completions", new_callable=AsyncMock
+            ) as upstream:
+                await chat.chat_completions(request, None, state)
+            sent = upstream.await_args.args[2]
+            self.assertIs(sent.config.default_params.match_greedy, expected)
+            self.assertTrue(sent.config.default_params.speculative)
+            self.assertIs(sent.prompts, state.prompts)
+            self.assertTrue(state.config.default_params.match_greedy)
+
     async def test_one_token_completion_uses_a_closed_prompt(self):
         config = settings.ServerConfig(
             model_id="qwen4", default_params=chat.GenerationParams()
