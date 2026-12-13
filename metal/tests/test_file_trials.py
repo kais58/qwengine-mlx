@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
-from lookup_suite import cases, check_work, measure, payload  # noqa: E402
+from compare_lookup import compare  # noqa: E402
+from lookup_suite import cases, check_work, digest, measure, payload  # noqa: E402
 from lookup_worker import monitor  # noqa: E402
 
 
@@ -106,6 +107,43 @@ class Files(unittest.TestCase):
         for mode, temperature in (("original", 0), ("matching", 1)):
             with self.assertRaises(ValueError):
                 check_work(counts(), 10, 8, mode, temperature)
+
+    def test_restart_pairs_include_misses(self):
+        rows = [
+            dict(
+                model="qwen4",
+                profile="fast",
+                trial=i,
+                kind=kind,
+                temperature=temp,
+                ns=30000,
+                prompt_sha256=digest(prompt),
+                target_sha256=digest(target),
+                answer_sha256=digest(target),
+                prompt=10,
+                tokens=8,
+                expected=8,
+                finish="stop",
+                correct=True,
+                work=counts(),
+            )
+            for i in (1, 2)
+            for kind, temp, prompt, target in cases(i)
+        ]
+        newer = [dict(r, ns=10000 if r["trial"] == 1 else 20000) for r in rows]
+        newer[5].update(answer_sha256=digest("miss"), correct=False)
+        result = compare(rows, newer, 2)
+        self.assertEqual(result["all"]["candidate"]["correct"], 15)
+        self.assertEqual(result["all"]["wins"], 2)
+        self.assertEqual(result["greedy"]["median_ratio"], 2.25)
+        self.assertEqual(result["sampled"]["candidate"]["correct"], 7)
+        for changed in (
+            newer[1:],
+            newer[::-1],
+            [*newer[:5], dict(newer[5], correct=True), *newer[6:]],
+        ):
+            with self.assertRaises(ValueError):
+                compare(rows, changed, 2)
 
     def test_worker_records(self):
         from qwengine_mlx.speculative import VerifiedRow
