@@ -116,7 +116,24 @@ class MetalDelta(nn.Module):
         if self._steps is None and not fused:
             return layer(x, mask, cache)
         if not ready:
-            raise ValueError("verification requires one prefilled, unpadded row")
+            # Recording the first prefill chunk has no earlier recurrent state.
+            # Match the stock layer's zero history and keep fused=False here
+            # so the cold request still uses the normal convolution and gate.
+            empty = (
+                self._steps is not None
+                and mask is None
+                and batch == 1
+                and cache is not None
+                and cache.lengths is None
+                and cache[0] is None
+                and cache[1] is None
+            )
+            if not empty:
+                raise ValueError("verification requires one unpadded row")
+            cache[0] = mx.zeros(
+                (1, layer.conv_kernel_size - 1, layer.conv_dim), dtype=x.dtype
+            )
+            cache[1] = mx.zeros((1, layer.n_v, layer.dv, layer.dk), dtype=mx.float32)
 
         seq = mx.concatenate([cache[0], layer.in_proj_qkv(x)], axis=1)
         cache[0] = mx.contiguous(seq[:, length:])

@@ -147,6 +147,50 @@ def _file_boundary(request, cached, endings):
     return None
 
 
+def _chat_markers(tokenizer):
+    """Look up Qwen role headers once, only for the single-row cache."""
+
+    def encode(s):
+        return tuple(tokenizer.encode(s, add_special_tokens=False))
+
+    start = encode("<|im_start|>")
+    user = encode("<|im_start|>user\n")
+    assistant = encode("<|im_start|>assistant\n")
+    if (
+        len(start) == 1
+        and user != assistant
+        and len(user) > 1
+        and len(assistant) > 1
+        and user[:1] == assistant[:1] == start
+    ):
+        return user, assistant
+    return None
+
+
+def _chat_boundary(request, cached, markers):
+    """Save the history just before a short final user turn (upstream d99bbd2)."""
+    tokens = request.tokens
+    end = len(tokens) - 1
+    if not markers or request.text_state is None or end - cached < 64:
+        return None
+    user, assistant = markers
+    starts = (
+        i for i in range(end - 1, max(-1, end - 1025), -1) if tokens[i] == user[0]
+    )
+    # The last three headers must be a previous assistant, a new user and
+    # the generation prompt. A system prefix alone does not qualify.
+    last, query, previous = (next(starts, None) for _ in range(3))
+    for i, role in ((last, assistant), (query, user), (previous, assistant)):
+        if i is None or tokens[i : i + len(role)] != role:
+            return None
+    pos = query + len(user)
+    if pos >= last or end - pos > 256 or pos - cached < 64:
+        return None
+    if any(0 <= pos - p < 64 for p, _ in request.checkpoints):
+        return None
+    return pos
+
+
 def _long_prefix(request, cached, step):
     """Leave room for a different final question on a large first read."""
     end = len(request.tokens) - 1
@@ -183,6 +227,7 @@ def learn_branches(worker, *, record=False, tokenizer=None):
     step = worker._config.prefill_step_size
     record = record and step == 1024
     endings = _file_delimiters(tokenizer) if record and tokenizer is not None else set()
+    markers = _chat_markers(tokenizer) if record and tokenizer is not None else None
 
     def start_with_branch(generation):
         position = None
@@ -206,6 +251,10 @@ def learn_branches(worker, *, record=False, tokenizer=None):
                 position = _file_boundary(
                     generation.request, generation.num_cached, endings
                 )
+            if position is None and getattr(generation, "max_tokens", 129) <= 128:
+                position = _chat_boundary(
+                    generation.request, generation.num_cached, markers
+                )
             if position is None and store.max_size >= 8:
                 aligned = _long_prefix(generation.request, generation.num_cached, step)
                 if aligned is not None:
@@ -222,15 +271,14 @@ def learn_branches(worker, *, record=False, tokenizer=None):
                         request = _with_checkpoint(request, aligned - step)
                     generation.request = request
             elif position and (position - generation.num_cached) % step == 0:
-                # No replay needed. In particular, the very first chunk
-                # starts without any DeltaNet state to replay from.
+                # Use the native checkpoint when no replay is needed.
                 generation.request = _with_checkpoint(generation.request, position)
                 position = None
         else:
             generation.request = branch_request(*args, step=step)
 
         if record:
-            # A cached reply can borrow one prefill turn during this scan.
+            # A cached reply can take a turn during this scan.
             generation._qw_branch_position = position
 
     worker._start_prefill = start_with_branch

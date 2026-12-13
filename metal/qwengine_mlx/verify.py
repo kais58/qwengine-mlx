@@ -65,7 +65,11 @@ class _RecordPLE:
 
     def __call__(self, h, ids, cache, *, mask):
         self.cache = cache
-        self.encoded = mx.concatenate([cache[3], ids ^ self.eos], axis=1)
+        prev = cache[3]
+        if prev is None:
+            # The two missing input tokens are EOS, stored XORed with EOS.
+            prev = mx.zeros((ids.shape[0], 2), dtype=ids.dtype)
+        self.encoded = mx.concatenate([prev, ids ^ self.eos], axis=1)
         self.layer.conv1d = self._capture
         try:
             return self.layer(h, ids, cache, mask=mask)

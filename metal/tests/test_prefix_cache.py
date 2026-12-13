@@ -10,6 +10,8 @@ from qwengine_mlx.chat import Engine, GenerationParams, QwenEngine
 
 from qwengine_mlx.prefix_cache import (
     RecurrentPromptTrie,
+    _chat_boundary,
+    _chat_markers,
     _file_boundary,
     _file_delimiters,
     _long_prefix,
@@ -20,6 +22,81 @@ from qwengine_mlx.prefix_cache import (
 
 
 class RecurrentPrefixTests(unittest.TestCase):
+    def test_short_chat_saves_the_latest_history_once(self):
+        user, assistant = (1, 2, 4), (1, 3, 4)
+        headers = {
+            "<|im_start|>": (1,),
+            "<|im_start|>user\n": user,
+            "<|im_start|>assistant\n": assistant,
+        }
+        tokenizer = SimpleNamespace(encode=lambda s, **kw: headers[s])
+        markers = _chat_markers(tokenizer)
+        self.assertEqual(markers, (user, assistant))
+        common = user + (9,) * 58 + assistant + (5,) * 21 + user
+        ending = (6,) * 12 + assistant + (7,)
+        req = Request(common + ending, text_state="normal")
+        self.assertEqual(_chat_boundary(req, 0, markers), len(common))
+        self.assertIsNone(_chat_boundary(req, len(common), markers))
+        self.assertIsNone(_chat_boundary(req, 0, None))
+        self.assertIsNone(_chat_boundary(Request(req.tokens), 0, markers))
+        self.assertIsNone(
+            _chat_boundary(
+                Request(
+                    req.tokens,
+                    text_state="normal",
+                    checkpoints=((len(common) - 12, CheckpointKind.SYSTEM),),
+                ),
+                0,
+                markers,
+            )
+        )
+        for tokens in (
+            user + (9,) * 150 + ending,
+            (9,) * 150 + user + ending,
+            common + (5,) * 260 + ending,
+            common + (1, 8) + ending,
+            assistant + user + ending,
+            common + (1, 3, 4, 7),
+        ):
+            self.assertIsNone(
+                _chat_boundary(Request(tokens, text_state="normal"), 0, markers)
+            )
+
+    def test_short_answer_checkpoint_does_not_split_the_cold_read(self):
+        def encode(s, **kw):
+            return {
+                "<|im_start|>": (1,),
+                "<|im_start|>assistant\n": (1, 3, 4),
+                "<|im_start|>user\n": (1, 2, 4),
+            }.get(s, (6,))
+
+        store = LRUPromptCache(max_size=8)
+        store._trie = RecurrentPromptTrie()
+        worker = SimpleNamespace(
+            _cache_store=store,
+            _config=SimpleNamespace(decode_concurrency=1, prefill_step_size=1024),
+            _start_prefill=lambda g: None,
+            _prefill_chunk=lambda g, n: n,
+            _waiting=[],
+        )
+        learn_branches(worker, record=True, tokenizer=SimpleNamespace(encode=encode))
+        tokens = (
+            (1, 2, 4) + (9,) * 700 + (1, 3, 4, 5, 1, 2, 4) + (6,) * 13 + (1, 3, 4, 7)
+        )
+        for limit, opt, cut in (
+            (1, True, 710),
+            (128, True, 710),
+            (129, True, None),
+            (1, False, None),
+        ):
+            req = Request(
+                tokens, params=GenerationParams(speculative=opt), text_state="normal"
+            )
+            gen = SimpleNamespace(request=req, num_cached=0, max_tokens=limit)
+            worker._start_prefill(gen)
+            self.assertIs(gen.request, req)
+            self.assertEqual(gen._qw_branch_position, cut)
+
     def test_file_boundary_requires_code_and_an_instruction_after_it(self):
         tokenizer = SimpleNamespace(
             encode=lambda text, **kwargs: (

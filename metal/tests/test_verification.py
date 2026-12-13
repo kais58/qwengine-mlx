@@ -733,6 +733,45 @@ class VerificationTests(unittest.TestCase):
                 self.assertTrue(mx.allclose(x, y, atol=2e-4).item())
                 self.assertCacheClose(cache, other)
 
+    def test_cold_checkpoint_keeps_full_logits_and_replays_from_zero(self):
+        # First-chunk checkpoints cannot use an earlier convolution state.
+        # Compare full logits before rollback, then branch and change the tail.
+        ids = mx.array([list(range(114))])
+        for cut in (2, 64, 89):
+            with self.subTest(cut=cut):
+                live = self.model.make_cache()
+                original = self.model.make_cache()
+                verify = Verifier(self.model)
+                result = verify(ids, live)
+                expected = self.model(ids, cache=original)
+                self.assertTrue(mx.array_equal(result, expected).item())
+                self.assertCacheClose(live, original)
+                verify.commit(cut)
+                reference = self.prefill(list(range(cut)))
+                self.assertCacheClose(live, reference)
+                follow = mx.array([[171, 180, 163]])
+                a, b = (
+                    self.model(follow, cache=live),
+                    self.model(follow, cache=reference),
+                )
+                self.assertTrue(mx.allclose(a, b, atol=2e-4).item())
+                self.assertCacheClose(live, reference)
+
+    def test_retaining_one_initial_token_uses_eos_padding(self):
+        cache = self.model.make_cache()
+        verify = Verifier(self.model)
+        mx.eval(verify(mx.arange(114)[None], cache))
+        verify.commit(1)
+        ref = self.prefill([0])
+        # PLE keeps one EOS and one real token. Only completed four-token
+        # blocks have readable pooled keys, so exercise the next block.
+        self.assertEqual(cache[1][3].tolist(), [[0, 255]])
+        self.assertTrue(mx.array_equal(cache[1][3], ref[1][3]).item())
+        follow = mx.arange(40, 88)[None]
+        actual = self.model(follow, cache=cache)
+        expected = self.model(follow, cache=ref)
+        self.assertTrue(mx.allclose(actual, expected, atol=2e-4).item())
+
     def test_branch_preserves_live_state_and_keeps_only_shared_history(self):
         store = LRUPromptCache(max_size=8)
         draft = SimpleNamespace(
