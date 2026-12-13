@@ -2,6 +2,8 @@
 
 The [latest Mac Studio report](results/2026-12-13-studio/RELEASE.md) compares the matching default and fast per-request setting for full-file edits, shared files and new text.
 
+The [shared-document comparison](results/2026-12-13-studio/SESSIONS.md) times groups of up to six clients. It reports aggregate throughput including prompt processing and queueing separately from each stream’s decode rate. Use the [saved-data checks](results/2026-12-13-studio/SESSIONS.md#check-the-saved-data) to verify both first attempts and fixed-length repeats.
+
 The [upstream comparison](results/2026-12-13-studio/UPSTREAM.md) links each change in the two-Spark engine after the forced-token update to its MLX counterpart or the experiment that tests it.
 
 The [single-client M4 Max study](results/2026-12-12-studio/) includes the commands for the ordinary, DFlash2 and prompt-lookup runs. Its `compare_speed.py` keeps timing through stream termination, including the last chunk and usage, and rejects mismatched token counts or incorrect file edits. The earlier `summarize.py` reports below stop at the last nonempty event.

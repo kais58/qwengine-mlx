@@ -8,6 +8,8 @@ The [previous release](RELEASE.md) reached **543 tokens/s** in matching mode and
 
 On [32 shorter files](FILES.md#does-it-help-to-put-the-instruction-last), putting the instruction after the source fixed all seven errors in both modes. The cache was off. All seven mistakes had changed every quoted prefix in a Python registry instead of the specified subset.
 
+Across [432 requests with shared documents](SESSIONS.md), total throughput rose from 31.49 to 97.24 tokens/s including queueing. The updated cache kept a common prefix on all 408 follow-ups. All 120 deterministic replies matched the uncached control.
+
 With [the public DGX Spark client](SPARK.md), the Mac raised median Python generation from 102.1 to 147.5 tokens/s. The first event after 43,135 input tokens arrived 3.69 seconds sooner. All 120 replies matched, including five retrieval misses.
 
 The [extra chat checkpoint](TURNS.md) reduced the time for 50 one-token replies from 12.565 to 6.529 seconds. It changed five answers. With the option off, the same build reproduced all 400 original replies.
