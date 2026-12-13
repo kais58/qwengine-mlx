@@ -12,7 +12,6 @@ import pydantic
 from mlx_lm.server_v2.api import app
 from mlx_lm.server_v2.api.openai import route
 
-import qwbench_schema
 from qwengine_mlx import chat, server
 
 
@@ -23,7 +22,37 @@ class SchemaParams(chat.GenerationParams):
     benchmark_tool_names: tuple[str, ...] = ()
 
 
-def mask_processor(matcher, prompt_size):
+def can_force(request, processors):
+    params = request.params
+    return (
+        request.text_state != "reasoning"
+        and not processors
+        and params.temperature == 0
+        and params.logprobs is None
+        and not params.xtc_probability
+    )
+
+
+def known_token(logits, token):
+    # As in upstream ce2e042, a forced ID needs no vocabulary projection.
+    # Keep the MLX batch and all cache updates. When every row is known,
+    # the lazy graph has no dependency on the head. Uncertain rows still
+    # evaluate the original batch and its original reduction order.
+    forced = mx.full(logits.shape, -float("inf"), dtype=logits.dtype)
+    forced[..., token] = 0
+    return forced
+
+
+def only_choice(words):
+    active = np.flatnonzero(words)
+    if len(active) == 1:
+        word = int(words[active[0]])
+        if word & (word - 1) == 0:
+            return int(active[0]) * 32 + word.bit_length() - 1
+    return None
+
+
+def mask_processor(matcher, prompt_size, *, force=False, eos=()):
     consumed = prompt_size
 
     def process(tokens, logits):
@@ -35,10 +64,20 @@ def mask_processor(matcher, prompt_size):
             for token in tokens[consumed:].tolist():
                 matcher.advance(token)
             consumed = tokens.size
+            if force and matcher.finished and token in eos:
+                # MLX-LM is computing the unused lookahead after the stop ID.
+                # The worker will still extract the complete cache on removal.
+                return known_token(logits, token)
         if matcher.waiting or matcher.finished:
             return logits
-        bits = np.unpackbits(matcher.mask().view(np.uint8), bitorder="little")
+        words = matcher.mask()
         width = logits.shape[-1]
+        # Bound deferred cache work when many consecutive tokens are forced.
+        if force and (consumed - prompt_size) % 8 != 7:
+            token = only_choice(words)
+            if token is not None and token < width:
+                return known_token(logits, token)
+        bits = np.unpackbits(words.view(np.uint8), bitorder="little")
         if bits.size < width:
             bits = np.pad(bits, (0, width - bits.size))
         return mx.where(mx.array(bits[:width], dtype=mx.bool_), logits, -float("inf"))
@@ -46,7 +85,7 @@ def mask_processor(matcher, prompt_size):
     return process
 
 
-def tool_processor(tokenizer, names, prompt_size):
+def tool_processor(tokenizer, names, prompt_size, *, force=False):
     # Mask the opening Qwen4 call up to an allowed function name. The model
     # writes its arguments and closing tags, and MLX-LM parses the actual call.
     prefixes = [
@@ -72,6 +111,8 @@ def tool_processor(tokenizer, names, prompt_size):
             finished = True
             return logits
         allowed = sorted({ids[position] for ids in candidates})
+        if force and position % 8 != 7 and len(allowed) == 1:
+            return known_token(logits, allowed[0])
         masked = mx.full_like(logits, -float("inf"))
         masked[..., allowed] = logits[..., allowed]
         return masked
@@ -82,6 +123,8 @@ def tool_processor(tokenizer, names, prompt_size):
 class SchemaEngine(chat.QwenEngine):
     def __init__(self, model, tokenizer, *, config, gpu_ple=False, **options):
         super().__init__(model, tokenizer, config=config, gpu_ple=gpu_ple, **options)
+        import qwbench_schema
+
         path = Path(tokenizer.name_or_path)
         self.vocab = qwbench_schema.Vocabulary(
             *(
@@ -103,17 +146,25 @@ class SchemaEngine(chat.QwenEngine):
             request = generation.request
             fmt = getattr(request.params, "benchmark_format", None)
             names = getattr(request.params, "benchmark_tool_names", ())
+            force = can_force(request, logits_processors)
             if names:
                 logits_processors = [
                     *logits_processors,
-                    tool_processor(self._budget_tokenizer, names, len(request.tokens)),
+                    tool_processor(
+                        self._budget_tokenizer, names, len(request.tokens), force=force
+                    ),
                 ]
             if fmt is not None:
                 schema = None if fmt == "null" else fmt
                 matcher = self.vocab.compile(schema, request.text_state == "reasoning")
                 logits_processors = [
                     *logits_processors,
-                    mask_processor(matcher, len(request.tokens)),
+                    mask_processor(
+                        matcher,
+                        len(request.tokens),
+                        force=force,
+                        eos=generation.eos_token_ids,
+                    ),
                 ]
             return add(generation, sampler=sampler, logits_processors=logits_processors)
 

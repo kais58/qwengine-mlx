@@ -203,11 +203,14 @@ PYTHON=.venv/bin/python sh benchmarks/metal/build-matcher.sh "$BENCH_BUILD"
   --ple gpu --max-running 6 --host 127.0.0.1 --port 8080
 ```
 
+The `forced-prefixes` group exercises masks with a single permitted token, JSON generation and required and named tool calls. To repeat the timing comparison, start each benchmark worker with `--prompt-cache-entries 0 --prompt-cache-mib 0`. Use a fresh worker for each run.
+
 From another terminal, run the clients serially with `BASE` set to the benchmark server origin. Use the same `BENCH_BUILD` path for scoring.
 
 ```bash
 .venv/bin/python benchmarks/metal/equivalents.py structured --url "$BASE/benchmark/v1" --output structured.jsonl
 .venv/bin/python benchmarks/metal/equivalents.py forced --url "$BASE/benchmark/v1" --output forced.jsonl
+.venv/bin/python benchmarks/metal/equivalents.py forced-prefixes --url "$BASE/benchmark/v1" --output prefixes.jsonl
 .venv/bin/python benchmarks/metal/equivalents.py tools --url "$BASE/v1" --output tools.jsonl
 .venv/bin/python benchmarks/metal/equivalents.py newline-constrained --url "$BASE/benchmark/v1" --output newline-constrained.jsonl
 PYTHONPATH="$BENCH_BUILD" .venv/bin/python benchmarks/metal/score_equivalents.py . > summary.json

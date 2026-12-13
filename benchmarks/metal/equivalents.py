@@ -214,6 +214,52 @@ def tool_waves(run, forced):
         )
 
 
+def forced_prefixes(run):
+    """Exercise singleton masks and then check both batched and serial tools."""
+    schema = {
+        "type": "array",
+        "items": {"type": "integer", "enum": [1, 2, 3, 4]},
+        "minItems": 64,
+        "maxItems": 64,
+    }
+    for i in range(7):
+        prompt = (
+            f"Trial {i}. Output a JSON array of 64 integers. "
+            "Cycle through 1, 2, 3 and 4 in that order sixteen times. No commentary."
+        )
+        r = run.chat(
+            f"tiles/array/{i}",
+            msg(prompt),
+            384,
+            response_format=response_format(schema),
+        )
+        values = json.loads(r["text"])
+        if len(values) != 64 or any(x not in (1, 2, 3, 4) for x in values):
+            raise ValueError(f"Invalid constrained array in trial {i}")
+
+    structured(run)
+    tool_waves(run, True)
+
+    # One client, three function names with different forced prefix lengths.
+    for i, city in enumerate(CITIES):
+        for j, name in enumerate(
+            (
+                "get_weather",
+                "lookup_city_local_time",
+                "get_hourly_weather_forecast_by_city",
+            )
+        ):
+            definition = {"name": name, "parameters": CITY_ARGS}
+            run.chat(
+                f"prefix/{i}/{j}",
+                msg(f"Call {name} for {city}. Use exactly the given city name."),
+                96,
+                stream=False,
+                tools=[{"type": "function", "function": definition}],
+                tool_choice={"type": "function", "function": {"name": name}},
+            )
+
+
 def newline_control(run, constrained):
     prompt = (
         'Encode these two literal words as one JSON string: the first word is "first" '
@@ -242,6 +288,7 @@ def main():
             "corpus",
             "structured",
             "forced",
+            "forced-prefixes",
             "tools",
             "newline",
             "newline-constrained",
@@ -257,6 +304,8 @@ def main():
     run = Run(args)
     if args.group == "corpus":
         corpus(run)
+    elif args.group == "forced-prefixes":
+        forced_prefixes(run)
     elif args.group == "structured":
         structured(run)
     elif args.group.startswith("newline"):
