@@ -47,7 +47,7 @@ The server processes up to 1,024 prompt tokens per step with one active decoder.
 
 When a prompt contains a long fenced file followed by a short instruction, the M4 Max lookup profile can save a checkpoint just after the file. Keep the file and the text before it identical across requests to reuse that work. Each answer is generated independently.
 
-While a long prompt is being read, one unrelated cached request can take a turn if its reply is capped at 64 tokens. Its unprocessed input must fit one prompt step, at most 1,024 tokens, and be shorter than half the remaining scan. The worker leaves larger prompts above 32,768 prefill tokens in line. On a single decoder the scan resumes after that reply. The limit protects the older request when more clients arrive.
+While a long prompt is being read, one unrelated cached request can take a turn if its reply is capped at 64 tokens. Its unprocessed input must fit one prompt step, at most 1,024 tokens, and be shorter than half the remaining scan. The worker leaves larger prompts above 32,768 prefill tokens in line. On a single decoder the scan resumes after that reply. The limit protects the older request when more clients arrive. With `--max-running` above one, add `--batch-cached-turns` to enable this behavior. In the three-client test, the cached reply started sooner but changing the batch also changed two of three replies already in progress.
 
 ## Faster generation on a 64 GB M4 Max
 

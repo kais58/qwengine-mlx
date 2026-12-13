@@ -109,7 +109,7 @@ On a fresh worker using the combined matching profile with the usual 1,024-token
 .venv/bin/python benchmarks/metal/cached_turn.py --tokenizer "$CHECKPOINT" --output turns.jsonl
 ```
 
-The client seeds a 4,096-token checkpoint. It starts an unrelated 16K-token request and, one second later, sends a question using the saved state. Two trials add 513 prompt tokens and one repeats the seed. All three responses in each trial must include the three generated ledger values. Compare time to first content and total latency separately for the long scan and the short reply. Begin with an empty prompt cache for each server. For a second comparison with a live stream, start both servers in turn with `--max-running 3` and add `--with-stream` to the client command. Choose a separate output file. These trials ask for 192 more prompt tokens or none, since the worker reads 256 at a time when batching.
+The client seeds a 4,096-token checkpoint. It starts an unrelated 16K-token request and, one second later, sends a question using the saved state. Two trials add 513 prompt tokens and one repeats the seed. All three responses in each trial must include the three generated ledger values. Compare time to first content and total latency separately for the long scan and the short reply. Begin with an empty prompt cache for each server. For a second comparison with a live stream, start both servers in turn with `--max-running 3`, add `--batch-cached-turns` only on the second server, and add `--with-stream` to the client command. Choose a separate output file. These trials ask for 192 more prompt tokens or none, since the worker reads 256 at a time when batching.
 
 ## Timing every eligible matching block
 

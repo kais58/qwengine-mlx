@@ -27,6 +27,11 @@ def main():
     p.add_argument("--ctx", type=positive, default=DEFAULT_CONTEXT)
     p.add_argument("--max-running", type=positive, default=1)
     p.add_argument(
+        "--batch-cached-turns",
+        action="store_true",
+        help="allow a short cached reply during long reads with multiple decoders (can change batched answers)",
+    )
+    p.add_argument(
         "--prefill-step-size",
         type=positive,
         default=None,
@@ -77,6 +82,7 @@ def main():
             drafter=drafter,
             lookup_width=args.prompt_lookup,
             draft_width=args.draft_width,
+            batch_cached_turns=args.batch_cached_turns,
         ),
         tokenizer=tokenizer,
         config=settings.ServerConfig(

@@ -135,6 +135,33 @@ class RecurrentPrefixTests(unittest.TestCase):
 
 
 class EnginePrefixTests(unittest.IsolatedAsyncioTestCase):
+    async def test_batch_reordering_requires_explicit_opt_in(self):
+        for rows, opt_in, turns in (
+            (1, False, True),
+            (3, False, False),
+            (3, True, True),
+        ):
+            with (
+                self.subTest(rows=rows, opt_in=opt_in),
+                patch.object(Engine, "__init__", return_value=None),
+                patch.object(Engine, "start", new_callable=AsyncMock),
+                patch("qwengine_mlx.chat.allow_cached_turn") as install,
+                patch("qwengine_mlx.chat.learn_branches"),
+            ):
+                engine = QwenEngine(
+                    SimpleNamespace(make_cache=lambda: [ArraysCache(2)]),
+                    None,
+                    config=SimpleNamespace(decode_concurrency=rows),
+                    batch_cached_turns=opt_in,
+                )
+                engine._worker = SimpleNamespace(
+                    _cache_store=LRUPromptCache(),
+                    _decoding=SimpleNamespace(add=lambda: None),
+                )
+                await engine.start()
+                await engine.start()
+                self.assertEqual(install.call_count, int(turns))
+
     async def test_only_recurrent_models_install_the_index_and_keep_existing_state(
         self,
     ):

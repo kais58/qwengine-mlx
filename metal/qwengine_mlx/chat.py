@@ -92,6 +92,7 @@ class QwenEngine(Engine):
         drafter=None,
         lookup_width=0,
         draft_width=8,
+        batch_cached_turns=False,
     ):
         super().__init__(model, tokenizer, config=config)
         # ArraysCache can never trim, even before a rotating KV cache fills.
@@ -99,6 +100,8 @@ class QwenEngine(Engine):
             type(layer) is ArraysCache for layer in model.make_cache()
         )
         self._speculation = (drafter, lookup_width, draft_width)
+        # Changing a live batch can change its floating-point reductions.
+        self._cached_turns = config.decode_concurrency == 1 or batch_cached_turns
         self._budget_tokenizer = tokenizer
         self._decode_buffers = decode_buffers(gpu_ple, config.decode_concurrency)
 
@@ -118,7 +121,8 @@ class QwenEngine(Engine):
                     record=bool(lookup_width and self._decode_buffers),
                     tokenizer=self._budget_tokenizer,
                 )
-                allow_cached_turn(self._worker)
+                if self._cached_turns:
+                    allow_cached_turn(self._worker)
         decoding = self._worker._decoding
         if self._decode_buffers:
             decode = decoding.decode
