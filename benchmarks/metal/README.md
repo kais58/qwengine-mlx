@@ -194,6 +194,19 @@ With the ordinary serial server running, run the ledger client. Set `CHECKPOINT`
 .venv/bin/python benchmarks/metal/equivalents.py newline --url "$BASE/v1" --output newline.jsonl
 ```
 
+The portable C++ test suite checks masks against every token in the checkpoint vocabulary, including whitespace gaps from 0 to 32 bytes. It runs without loading model weights or starting a server. To compare the whitespace change with the original matcher, build both implementations against the same tests in a full clone.
+
+```bash
+out=$(mktemp -d)
+git show b921239^:src/text/structured_output.cpp > "$out/control.cpp"
+bash benchmarks/metal/build-matcher-tests.sh "$out" "$out/control.cpp"
+for name in control test-matcher test-matcher control; do
+  QWENGINE_TEST_TOKENIZER="$CHECKPOINT" "$out/$name"
+done
+```
+
+To run only the current version, omit the second build argument and run `test-matcher`. The printed latency is the best of five warm observations per position on one 49-position JSON sample. It excludes model inference.
+
 For the other workloads, stop the ordinary worker before starting the benchmark server on its port. On macOS with the Xcode command line tools, build the upstream C++ tokenizer and matcher against the same Python used by MLX. The two benchmark packages and the compiled module can live outside the runtime environment.
 
 ```bash

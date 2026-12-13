@@ -2,6 +2,8 @@
 
 We reviewed the [17 changes](https://github.com/totally-tim/qwengine-dual-sparks/compare/ce2e04228076447fa83beb9ea6ecd86f8845803e...d99bbd20b89e90c88716ced0178f6d0a37cf2c6f) through [`d99bbd2`](https://github.com/totally-tim/qwengine-dual-sparks/commit/d99bbd20b89e90c88716ced0178f6d0a37cf2c6f). The earlier [forced-token test](FORCED.md) covers [`ce2e042`](https://github.com/totally-tim/qwengine-dual-sparks/commit/ce2e04228076447fa83beb9ea6ecd86f8845803e). The upstream engine splits a model across two NVIDIA GPUs. The Studio uses a single M4 Max, MLX, affine 4-bit weights and a different tokenizer implementation. The comparisons here use Mac workers on both sides.
 
+A [later change to JSON whitespace](https://github.com/totally-tim/qwengine-dual-sparks/commit/c67defcd80ea6c27d99ae8bb446baf4f1e3cfd3b) also applies to the [optional schema endpoint](FORCED.md). The [C++ matcher](../../../../src/text/structured_output.cpp) uses the largest remaining byte allowance over active grammar paths. Tokens containing both whitespace and punctuation still go through the parser. The [host tests](../../../../tests/test_structured_output.cpp) compare every mask bit with the byte-by-byte reference.
+
 ## Changes to generation
 
 | Upstream | Mac implementation | Check |

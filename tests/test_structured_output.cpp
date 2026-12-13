@@ -1121,6 +1121,7 @@ void test_real_qwen4_vocab_oracle_and_perf() {
     require(fe.thinking_close_compact_tokens().size() <= 4,
             "Qwen4 compact thinking close <= 4 tokens");
     test_compact_thinking_soft_landing_on_frontend(fe);
+    test_whitespace_masks(vocab);
 #if !defined(__SANITIZE_ADDRESS__)
     require(idx_ms < 500.0, "VocabIndex::build must be fast");
 #endif
