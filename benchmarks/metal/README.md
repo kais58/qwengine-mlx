@@ -92,6 +92,21 @@ To test saving a file before the first instruction changes, run the following on
 
 In the long-history test, the first two requests after warmup rename a symbol throughout a C++ or CUDA file and return about 16,800 tokens each. The next four edit a 128-row Python file after a generated shipping ledger. Each ledger request runs twice with the same instructions to measure reuse of the entire prompt. The earlier revision tests change the instructions between requests. Separate the time to ingest a new ledger from the time to return the edited file.
 
+## Regular output from one example
+
+The [series client](series_suite.py) asks for a complete sequence from one example and a short instruction. The expected output is built separately on the client. It checks every line, including two requests with an exceptional value. For the two further sets, `--fresh 1` and `--fresh 2`, each worker receives four new sequences and two variations with two exceptions each. The second set crosses 1,000.
+
+Run each command on a fresh server with `--prompt-cache-entries 0 --prompt-cache-mib 0`. For the original server at `06a7e62` use `--ple gpu`. The two other runs use the same GPU option with the [combined profile](../../README.md#faster-generation-on-a-64-gb-m4-max).
+
+```bash
+b=benchmarks/metal
+.venv/bin/python "$b/series_suite.py" --output series.jsonl
+.venv/bin/python "$b/series_suite.py" --fresh 1 --output first.jsonl
+.venv/bin/python "$b/series_suite.py" --fresh 2 --reverse --output second.jsonl
+```
+
+Add `--fast` and use new output paths to request fast verification on the combined worker. For the two extra sets, run the workers in original, matching and fast order for the first, then reverse the worker order for the second. Both sets use temperature zero and a 6,144-token limit. Keep any incorrect files in the results.
+
 ## Matching verification across long copies
 
 With the HTTP worker stopped, run the following against the pinned model.

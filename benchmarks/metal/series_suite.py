@@ -87,6 +87,83 @@ def problems():
         yield f"exceptions/{kind}/101", *problem(kind, 101, 300, exception=173)
 
 
+def fresh_problems(trial):
+    """New layouts selected after the proposed-token and GPU code was frozen."""
+    if trial not in (1, 2):
+        raise ValueError("expected trial 1 or 2")
+    start = 101 if trial == 1 else 901
+    changes = (start + 76, start + 146)
+
+    def link(i):
+        return f"| [#{i}](issues/{i}) | open |"
+
+    def part(i):
+        return f'{{"id":{i},"slug":"part-{i}","enabled":true}}'
+
+    tasks = (
+        (
+            "bins",
+            "c",
+            416,
+            "Write C macros for storage bin IDs. Use four digits in "
+            "the macro name and the unpadded decimal value on the right.",
+            lambda i: f"#define BIN_{i:04d} {i}",
+        ),
+        (
+            "issues",
+            "markdown",
+            280,
+            "Write the body of a Markdown issue table without "
+            "a header. Link each issue to its relative path and mark it open.",
+            link,
+        ),
+        (
+            "parts",
+            "jsonl",
+            220,
+            "Write JSON Lines for parts. Each slug ends in the "
+            "numeric ID. Set enabled to true and omit spaces within a record.",
+            part,
+        ),
+        (
+            "labels",
+            "css",
+            272,
+            "Write CSS rules for labels. The class suffix and "
+            "the displayed number are the same decimal integer.",
+            lambda i: f'.label-{i}::after {{ content: "{i}"; }}',
+        ),
+        (
+            "closed",
+            "markdown",
+            280,
+            "Write the body of a Markdown issue table without "
+            "a header. Link each issue to its relative path and mark it open, except "
+            f"issues {changes[0]} and {changes[1]}, which must both be marked closed.",
+            lambda i: link(i).replace("open", "closed") if i in changes else link(i),
+        ),
+        (
+            "disabled",
+            "jsonl",
+            220,
+            "Write JSON Lines for parts. Each slug ends in the "
+            f"numeric ID. Set enabled to false only on IDs {changes[0]} and {changes[1]}, "
+            "and true elsewhere. Omit spaces within a record.",
+            lambda i: part(i).replace("true", "false") if i in changes else part(i),
+        ),
+    )
+    for name, lang, n, task, line in tasks:
+        request = (
+            f"{task} Use every number from {start} to {start + n - 1} inclusive, in ascending "
+            f"order. The first line is exactly `{line(start)}`. Keep this format. "
+            f"Return one fenced {lang} code block with one record per line. Include "
+            "every line without blank lines, ellipses or explanations."
+        )
+        output = "\n".join(line(i) for i in range(start, start + n))
+        group = "exceptions" if name in ("closed", "disabled") else "series"
+        yield f"{group}/{name}/{start}", request, f"```{lang}\n{output}\n```"
+
+
 class Series(Edits):
     prompt_hash = None
 
@@ -100,7 +177,8 @@ class Series(Edits):
     def run(self):
         self.chat("warmup", msg("List the days of the week."), 24)
         options = {"match_greedy": False} if self.args.fast else {}
-        cases = list(problems())
+        trial = getattr(self.args, "fresh", None)
+        cases = list(fresh_problems(trial) if trial else problems())
         if self.args.reverse:
             cases.reverse()
         for key, prompt, self.expected in cases:
@@ -115,6 +193,12 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--fast", action="store_true")
     p.add_argument("--reverse", action="store_true")
+    p.add_argument(
+        "--fresh",
+        type=int,
+        choices=(1, 2),
+        help="run one of two additional sets with new layouts",
+    )
     Series(p.parse_args()).run()
 
 
