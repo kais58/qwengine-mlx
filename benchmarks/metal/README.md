@@ -67,6 +67,16 @@ b=benchmarks/metal
 
 Restart with an empty prompt cache between the last two commands to compare cold requests. Both use the same eight tasks, including a function move, comment removal and changes in several places. The expected results come from applying literal substitutions to `7fb00d9` in a full clone. The client records incorrect files too. Report both agreement with the original model and correctness against the expected files.
 
+## Matching verification across long copies
+
+With the HTTP worker stopped, run the following against the pinned model.
+
+```bash
+.venv/bin/python benchmarks/metal/check_blocks.py "$CHECKPOINT" --wide --time
+```
+
+The first checks score each token individually and in blocks of 9 to 128 on the same prefilled state. After a full or partial commit they compare every retained logit and each active cache array. The timing trial reuses the same 3,411-token prefix and supplies 384 more tokens in blocks of different widths. It checks all greedy choices and final states before reporting the median of three timed trials at each width. These are verification rows per second, with perfect candidate input supplied for free. See the HTTP tests for actual generation.
+
 ## Greedy comparisons
 
 On an idle M4 Max, set `DFLASH` to the local draft directory. The worker

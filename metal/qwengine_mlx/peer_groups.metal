@@ -13,7 +13,7 @@ if (earlier % ROWS) {
     return;
 }
 uint n = 0;
-for (uint j = i; j < COUNT && n < ROWS; ++j) {
+for (uint j = i; j < threads_per_grid.x && n < ROWS; ++j) {
     if (idx[j] == expert) {
         groups[group + 2 + n] = j;
         ++n;

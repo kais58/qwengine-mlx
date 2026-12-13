@@ -13,7 +13,10 @@ from mlx_lm.models.cache import CacheList
 
 from .attention import MetalAttention
 from .delta import MetalDelta
+from .indexer import MetalIndexer
+from .options import MATCH_LOOKUP_LIMIT
 from .ordered import ordered
+from .qmv import MetalSwitch
 
 
 def supports_ordered(model):
@@ -25,7 +28,15 @@ def supports_ordered(model):
         and head.mode == "affine"
         and head.scales.dtype == mx.bfloat16
         and all(
+            isinstance(
+                getattr(getattr(layer, "mlp", None), "switch_mlp", None), MetalSwitch
+            )
+            for layer in model.layers
+        )
+        and all(
             isinstance(layer.self_attn, MetalAttention)
+            and isinstance(layer.self_attn.base.indexer, MetalIndexer)
+            and layer.self_attn.base.indexer.fused
             for layer in model.layers
             if layer.layer_type == "full_attention"
         )
@@ -76,15 +87,20 @@ class Verifier:
             if layer.layer_type == "linear_attention":
                 layer.linear_attn = MetalDelta(layer.linear_attn, self.steps)
             elif isinstance(layer.self_attn, MetalAttention):
-                layer.self_attn = MetalAttention(layer.self_attn.base, verify=True)
+                layer.self_attn = MetalAttention(
+                    layer.self_attn.base,
+                    verify_limit=MATCH_LOOKUP_LIMIT if match_greedy else 8,
+                )
             if layer.ple is not None:
                 rec = _RecordPLE(layer.ple)
                 layer.ple = rec
                 self.ple.append(rec)
 
     def __call__(self, ids, cache):
-        if self.match_greedy and ids.shape[1] > 8:
-            raise ValueError("single-row verification arithmetic supports up to 8 rows")
+        if self.match_greedy and ids.shape[1] > MATCH_LOOKUP_LIMIT:
+            raise ValueError(
+                f"ordered verification supports up to {MATCH_LOOKUP_LIMIT} rows"
+            )
         if self.steps or ids.shape[0] != 1:
             raise ValueError("finish the previous single-row verification first")
         self.cache = cache

@@ -77,10 +77,10 @@ def attend(q, k, v, start, selection):
 class MetalAttention(nn.Module):
     """Keep general masks and multi-user prefill on the original path."""
 
-    def __init__(self, layer, *, verify=False):
+    def __init__(self, layer, *, verify_limit=1):
         super().__init__()
         self.base = layer
-        self.verify = verify
+        self.verify_limit = verify_limit
 
     @staticmethod
     def supports(layer):
@@ -99,7 +99,7 @@ class MetalAttention(nn.Module):
             # Each query uses just over a MiB of partials. Bound scratch.
             1 <= batch <= 32
             and x.dtype == mx.bfloat16
-            and (width == 1 or (batch == 1 and self.verify and 2 <= width <= 8))
+            and (width == 1 or (batch == 1 and 2 <= width <= self.verify_limit))
             and cache is not None
             and type(cache[0]) in (KVCache, BatchKVCache)
             and not layer.training

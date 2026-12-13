@@ -6,6 +6,7 @@ import mlx.core as mx
 from mlx_lm.models.cache import BatchKVCache, KVCache
 from mlx_lm.models.qwen4_exp.layers import QSAIndexer
 
+from qwengine_mlx.ordered import ordered
 from qwengine_mlx.indexer import (
     MetalIndexer,
     _prefill_scores,
@@ -75,6 +76,28 @@ class IndexerTests(unittest.TestCase):
                         if isinstance(a, mx.array)
                         else a == b
                     )
+
+    def test_ordered_indexer_at_a_128_row_lookup_boundary(self):
+        mx.random.seed(752)
+        indexer = MetalIndexer(self.layer())
+        view = ordered(indexer)
+        self.assertTrue(view.ordered)
+        self.assertFalse(indexer.ordered)
+        # At this length ordinary prefill uses the matrix path. Check that
+        # every selected key is identical with a single visible query.
+        start = 16408
+        width = 128
+        q = mx.random.normal((1, 4, width, 128))
+        pad = mx.array([0])
+        data = mx.random.normal((1, 1, start + width, 128)).astype(mx.bfloat16)
+        scores = block_scores(q, data, pad, start + width)
+        ids, valid = selected_positions(scores, pad, start + width)
+        for i in range(width):
+            n = start + i + 1
+            single = block_scores(q[:, :, i : i + 1], data, pad, n)
+            selected, keep = selected_positions(single, pad, n)
+            self.assertTrue(mx.array_equal(valid[:, i : i + 1], keep).item())
+            self.assertTrue(mx.all((ids[:, i : i + 1] == selected) | ~keep).item())
 
     def test_scores_through_128k(self):
         mx.random.seed(17)

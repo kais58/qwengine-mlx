@@ -6,6 +6,7 @@ from mlx_lm.layers.common import SwiGLU
 from mlx_lm.layers.moe import QuantizedSwitchLinear, SwitchGLU
 
 from .kernels import kernel
+from .options import MATCH_LOOKUP_LIMIT
 
 GROUP = 4
 
@@ -18,6 +19,10 @@ def project(layer, x, groups=None, *, up=None):
     shape = (1, x.shape[1], 8, n) if routed else (1, x.shape[1], n)
     # Unused inputs of the dense and down specializations are aliases.
     extra = up if gated else layer
+    # Tile dense projections in groups of at most eight. Specialize the
+    # short path as before, including the per-expert groups of four.
+    rows = GROUP if routed else min(x.shape[1], 8)
+    tiles = len(groups) if routed else (x.shape[1] + rows - 1) // rows
     weights = layer.weight, layer.scales, layer.biases
     second = extra.weight, extra.scales, extra.biases
     return kernel(
@@ -27,12 +32,13 @@ def project(layer, x, groups=None, *, up=None):
         template=[
             ("T", x.dtype),
             ("K", x.shape[-1]),
-            ("ROWS", GROUP if routed else x.shape[1]),
+            ("ROWS", rows),
+            ("TILED", not routed and tiles > 1),
             ("ROUTED", routed),
             ("GATED", gated),
             ("STRIDE", 8 if routed and x.ndim == 3 else 1),
         ],
-        grid=((32 if gated else 16) * n, len(groups) if routed else 1, 1),
+        grid=((32 if gated else 16) * n, tiles, 1),
         threadgroup=(128, 1, 1),
         output_shapes=[shape],
         output_dtypes=[x.dtype],
@@ -42,7 +48,7 @@ def project(layer, x, groups=None, *, up=None):
 def peer_groups(indices):
     return kernel("peer_groups", ("idx",), "groups")(
         inputs=[indices],
-        template=[("COUNT", indices.size), ("ROWS", GROUP)],
+        template=[("ROWS", GROUP)],
         grid=(indices.size, 1, 1),
         threadgroup=(64, 1, 1),
         output_shapes=[(indices.size, GROUP + 2)],
@@ -113,6 +119,7 @@ class MetalSwitch(nn.Module):
     def __init__(self, layer):
         super().__init__()
         self.base = layer
+        self.ordered = False
         self.train(layer.training)
 
     @staticmethod
@@ -139,10 +146,14 @@ class MetalSwitch(nn.Module):
 
     def __call__(self, x, indices):
         layer = self.base
+        limit = MATCH_LOOKUP_LIMIT if self.ordered else 8
         if not (
             x.ndim == 3
             and x.shape[0] == 1
-            and (3 <= x.shape[1] <= 8 or 128 <= x.shape[1] <= 1024)
+            and (
+                3 <= x.shape[1] <= limit
+                or (not self.ordered and 128 <= x.shape[1] <= 1024)
+            )
             and x.shape[2] == 2048
             and x.dtype == mx.bfloat16
             and indices.shape == (1, x.shape[1], 8)
@@ -150,7 +161,7 @@ class MetalSwitch(nn.Module):
             and not self.training
         ):
             return layer(x, indices)
-        if x.shape[1] >= 128:
+        if not self.ordered and x.shape[1] >= 128:
             # Sorted MLX gather_qmm uses matrix products once at least
             # four routes per expert are present on average (8 * 128 / 256).
             return grouped(layer, x, indices)

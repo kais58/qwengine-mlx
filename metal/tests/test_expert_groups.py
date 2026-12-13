@@ -6,13 +6,14 @@ import mlx.core as mx
 from mlx import nn
 from mlx_lm.layers.moe import SwitchGLU
 
+from qwengine_mlx.ordered import ordered
 from qwengine_mlx.qmv import GROUP, MetalSwitch, expert_tiles, peer_groups
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
 class ExpertTests(unittest.TestCase):
     def test_group_ownership(self):
-        for m in range(1, 9):
+        for m in (*range(1, 9), 9, 49, 96, 127, 128):
             with self.subTest(m=m):
                 inputs = [
                     [j if j < 4 else row * 8 + j for j in range(8)] for row in range(m)
@@ -82,6 +83,29 @@ class ExpertTests(unittest.TestCase):
                 expected = layer(*inputs)
                 actual = fused(*inputs)
                 self.assertTrue(mx.array_equal(actual, expected).item())
+
+    def test_ordered_projection_keeps_single_row_reductions_at_128(self):
+        mx.random.seed(818)
+        layer = SwitchGLU(2048, 512, 32)
+        nn.quantize(layer, group_size=64, bits=4)
+        layer.set_dtype(mx.bfloat16)
+        layer.eval()
+        base = MetalSwitch(layer)
+        view = ordered(base)
+        self.assertIs(view.base, base.base)
+        self.assertFalse(base.ordered)
+        self.assertTrue(view.ordered)
+        x = mx.random.normal((1, 128, 2048)).astype(mx.bfloat16)
+        scores = mx.random.normal((1, 128, 32))
+        scores[..., :3] += 100
+        ids = mx.argsort(scores, axis=-1)[..., :8]
+        expected = mx.concatenate(
+            [layer(x[:, i : i + 1], ids[:, i : i + 1]) for i in range(128)], axis=1
+        )
+        for width in (9, 17, 32, 64, 127, 128):
+            with self.subTest(width=width):
+                actual = view(x[:, :width], ids[:, :width])
+                self.assertTrue(mx.array_equal(actual, expected[:, :width]).item())
 
     def test_scattered_outputs_match_switch_glu(self):
         mx.random.seed(771)

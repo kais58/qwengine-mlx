@@ -5,6 +5,7 @@ from mlx import nn
 from mlx_lm.models.cache import BatchKVCache, KVCache
 
 from .kernels import kernel
+from .options import MATCH_LOOKUP_LIMIT
 
 
 def block_scores(q, data, pad, length):
@@ -82,6 +83,7 @@ class MetalIndexer(nn.Module):
     def __init__(self, indexer):
         super().__init__()
         self.base = indexer
+        self.ordered = False
         self.fused = (
             (indexer.n_heads, indexer.head_dim) == (4, 128)
             and indexer.token_budget == 2048
@@ -102,11 +104,14 @@ class MetalIndexer(nn.Module):
         blocks = length // 4
         prefill = (
             batch == 1
+            and not self.ordered
             and 8 < rows <= 1024
             and blocks >= 4096
             and blocks * rows <= 32 * 1024**2
         )
-        narrow = rows == 1 or (batch == 1 and 2 <= rows <= 8)
+        # The matrix prefill kernel changes the FP32 dot-product order.
+        limit = MATCH_LOOKUP_LIMIT if self.ordered else 8
+        narrow = rows == 1 or (batch == 1 and 2 <= rows <= limit)
         if length <= 2048 or not (narrow or prefill):
             return layer(x, cache)
         pad = getattr(cache, "left_padding", None)

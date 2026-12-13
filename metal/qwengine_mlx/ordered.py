@@ -5,7 +5,9 @@ from copy import copy
 import mlx.core as mx
 from mlx import nn
 
-from .qmv import project
+from .indexer import MetalIndexer
+from .options import MATCH_LOOKUP_LIMIT
+from .qmv import MetalSwitch, project
 
 
 class OrderedLinear(nn.Module):
@@ -32,7 +34,7 @@ class OrderedLinear(nn.Module):
 
     def __call__(self, x):
         layer = self.base
-        if x.ndim != 3 or x.shape[0] != 1 or not 2 <= x.shape[1] <= 8:
+        if x.ndim != 3 or x.shape[0] != 1 or not 2 <= x.shape[1] <= MATCH_LOOKUP_LIMIT:
             return layer(x)
         if self.fused and x.dtype == mx.bfloat16:
             return project(layer, x)
@@ -64,13 +66,18 @@ def ordered(module):
     """Clone only paths leading to a projection. The parameter arrays stay shared.
 
     The pinned Qwen4 layer stores its projections as named children. The
-    routed experts already use independent vector products up to width 8.
+    indexer and routed experts need single-input kernels on longer runs too.
     """
     if type(module) is nn.QuantizedLinear and module.mode == "affine":
         return OrderedLinear(module)
     if type(module) is nn.Linear and module.weight.shape[1] == 2048:
         return OrderedLinear(module)
     view = module
+    if isinstance(module, (MetalSwitch, MetalIndexer)):
+        view = copy(module)
+        view.ordered = True
+        if isinstance(module, MetalSwitch):
+            return view  # Its expert weights are already in the right format.
     for name, child in module.items():
         if isinstance(child, nn.Module):
             replacement = ordered(child)

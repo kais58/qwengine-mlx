@@ -16,6 +16,10 @@ if constexpr (ROUTED) {
     #pragma unroll
     for (uint t = 0; t < ROWS; ++t)
         if (t < count) source[t] = groups[group + 2 + t];
+} else if constexpr (TILED) {
+    const uint start = thread_position_in_grid.y * ROWS;
+    count = min(uint(ROWS), uint(src_shape[1]) - start);
+    for (uint t = 0; t < ROWS; ++t) source[t] = start + t;
 } else {
     for (uint t = 0; t < ROWS; ++t) source[t] = t;
 }

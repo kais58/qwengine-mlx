@@ -5,6 +5,11 @@ import os
 import mlx.core as mx
 
 
+# Bound the scratch buffers for the 128-partition attention kernel. Only
+# prompt lookups can exceed the draft checkpoint's eight prediction rows.
+MATCH_LOOKUP_LIMIT = 128
+
+
 def decode_buffers(gpu_ple, concurrency):
     if (
         gpu_ple
@@ -27,7 +32,7 @@ def add_speculation_options(p):
     p.add_argument(
         "--match-greedy",
         action="store_true",
-        help="use single-token arithmetic in greedy verification (up to 8 rows)",
+        help=f"use single-token arithmetic in greedy verification (up to {MATCH_LOOKUP_LIMIT} lookup rows)",
     )
     source = p.add_mutually_exclusive_group()
     source.add_argument(

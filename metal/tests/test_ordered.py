@@ -6,6 +6,7 @@ import mlx.core as mx
 from mlx import nn
 
 from qwengine_mlx.draft import _Tap
+from qwengine_mlx.options import MATCH_LOOKUP_LIMIT
 from qwengine_mlx.ordered import OrderedLinear, ordered
 
 
@@ -15,8 +16,11 @@ class OrderedTests(unittest.TestCase):
         block = ordered(layer)
         self.assertIsInstance(block, OrderedLinear)
         self.assertIs(block.weight, layer.weight)
-        single = mx.concatenate([layer(inputs[:, i : i + 1]) for i in range(8)], axis=1)
-        for width in range(1, 9):
+        end = MATCH_LOOKUP_LIMIT
+        single = mx.concatenate(
+            [layer(inputs[:, i : i + 1]) for i in range(end)], axis=1
+        )
+        for width in (*range(1, 10), 15, 24, 33, 62, 96, end - 1, end):
             with self.subTest(width=width, projection=layer.weight.shape):
                 actual = block(inputs[:, :width])
                 self.assertTrue(mx.array_equal(actual, single[:, :width]).item())
@@ -27,13 +31,31 @@ class OrderedTests(unittest.TestCase):
         for k, n in [(k, 512) for k in (256, 512, 2048, 4096, 8192)] + [(2048, 1)]:
             layer = nn.QuantizedLinear(k, n, bias=False, group_size=64, bits=4)
             layer.set_dtype(mx.bfloat16)
-            self.check_widths(layer, mx.random.normal((1, 9, k)).astype(mx.bfloat16))
+            self.check_widths(
+                layer,
+                mx.random.normal((1, MATCH_LOOKUP_LIMIT + 1, k)).astype(mx.bfloat16),
+            )
+
+    def test_high_dynamic_range_partial_tile(self):
+        # Small differences in the intermediate sums are easier to expose
+        # when terms in the same group have widely varying exponents.
+        mx.random.seed(106)
+        layer = nn.QuantizedLinear(2048, 2048, bias=False, group_size=64, bits=4)
+        layer.set_dtype(mx.bfloat16)
+        values = mx.random.normal((1, 111, 2048))
+        x = (values * mx.exp(3 * mx.random.normal(values.shape))).astype(mx.bfloat16)
+        single = mx.concatenate(
+            [layer(x[:, i : i + 1]) for i in range(x.shape[1])], axis=1
+        )
+        self.assertTrue(mx.array_equal(single, ordered(layer)(x)).item())
 
     def test_router(self):
         mx.random.seed(232)
         for outputs in (32, 256):
             layer = nn.Linear(2048, outputs, bias=False)
-            self.check_widths(layer, mx.random.normal((1, 9, 2048)))
+            self.check_widths(
+                layer, mx.random.normal((1, MATCH_LOOKUP_LIMIT + 1, 2048))
+            )
 
     def test_nested_tap_shares_only_weights_and_captured_features(self):
         class Mixer(nn.Module):

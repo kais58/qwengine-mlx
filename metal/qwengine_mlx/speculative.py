@@ -6,6 +6,7 @@ from contextlib import nullcontext
 
 import mlx.core as mx
 
+from .options import MATCH_LOOKUP_LIMIT
 from .reasoning import thinking_limit, thinking_processor
 from .verify import Verifier, supports_ordered
 
@@ -292,7 +293,7 @@ class VerifiedRow:
         params = getattr(generation.request, "params", None)
         match = getattr(params, "match_greedy", False)
         if match:
-            lookup_width = min(8, lookup_width)
+            lookup_width = min(MATCH_LOOKUP_LIMIT, lookup_width)
         self.verify = Verifier(model, match_greedy=match)
         self.sampler = sampler
         self.drafter = drafter
@@ -337,7 +338,8 @@ class VerifiedRow:
         self.eos = generation.eos_token_ids
 
     def _scope(self, width):
-        if width <= 8 and len(self.tokens) + width <= 32768 and self.limits:
+        limit = MATCH_LOOKUP_LIMIT if self.verify.match_greedy else 8
+        if width <= limit and len(self.tokens) + width <= 32768 and self.limits:
             limits = self.limits
             if width > 1:
                 block = {"MLX_MAX_OPS_PER_BUFFER": 220, "MLX_MAX_MB_PER_BUFFER": 320}
