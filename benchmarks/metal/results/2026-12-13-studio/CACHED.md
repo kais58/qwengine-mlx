@@ -4,7 +4,7 @@ When a second client asked a question using a 4,096-token checkpoint, it receive
 
 The [upstream scheduler change](https://github.com/totally-tim/qwengine-dual-sparks/commit/5a9c4ecd036c1403877176fee99653c5204fd744) gives an unrelated cached continuation a turn between pieces of a long prompt. MLX has one prefill slot. The [Mac version](https://github.com/kais58/qwengine-mlx/commit/db96c10aea2278d84b8102e4add9b565e97c2812) lends it to **one** eligible continuation per long read. It keeps the suspended request's prompt state and branch checkpoint separate. Queued requests get one priority check. Learning a new checkpoint later does not let a waiting sibling overtake the request producing it.
 
-The requested output limit must be at most 64 tokens and the prompt before its final token must fit within 32,768 positions. The unread portion has to fit into one step, at most 1,024 tokens, and be shorter than half the remaining read. The reader must still have more than one step left. A single decoder finishes the short reply before resuming the read. With multiple decoders, the worker can resume the older read as soon as a slot is available.
+The requested output limit must be at most 64 tokens and the prompt before its final token must fit within 32,768 positions. In this build the unread portion has to fit into one step, at most 1,024 tokens, and be shorter than half the remaining read. The reader must still have more than one step left. A single decoder finishes the short reply before resuming the read. With multiple decoders, the worker can resume the older read as soon as a slot is available.
 
 ## Two clients
 
@@ -32,6 +32,26 @@ The cached question started **28.70×** sooner but still shared the GPU with the
 For that reason, [the release](https://github.com/kais58/qwengine-mlx/commit/900ef55f958ee98a749dacb8b987b82788962ff3) requires `--batch-cached-turns` for this behavior with `--max-running` above one. The ordinary single-decoder Studio profile needs no extra flag.
 
 A repeat on the release confirmed the difference. The [batched default](turns-mixed-default.jsonl.gz) reproduced all 12 control responses. Its median time to first content on a cached request was 10.677 seconds. With [the flag enabled](turns-mixed-opt.jsonl.gz) that fell to 0.368 seconds. The same two coding responses changed in exactly the same way. The nine ledger responses stayed identical.
+
+## Two prompt steps in a batch
+
+[Upstream 3167f67](https://github.com/totally-tim/qwengine-dual-sparks/commit/3167f670b20e005c6bcb204e2e31a2eb4c860680) lets an active decoder keep a turn on both sides of a short read that interrupts a longer one. MLX already calls decode after each prefill step. The [Mac change](https://github.com/kais58/qwengine-mlx/commit/68ea485b2d9b984d10d11fb2011138527bcc483a) uses that ordering to let a cached request borrow **two** steps with a step for the older scan in between. The request stays in the queue until its prompt is ready. A one-step continuation gets preference.
+
+This applies to batched workers with `--batch-cached-turns`. At the default batched step size of 256 tokens it raises the maximum unread input from 256 to 512. Other limits, including the 64-token reply cap, stay in effect. The single-decoder worker in the first experiment already handles this size in one step.
+
+We ran the same three-client workload with 512, 257 and 384 unread tokens after the 4,096-token checkpoint. The [previous worker](split-before.jsonl.gz) and [new worker](split-after.jsonl.gz) both used `--max-running 3 --batch-cached-turns`. Times are medians in seconds over three trials.
+
+| Request | First content before | First content after | Finish before | Finish after |
+| --- | ---: | ---: | ---: | ---: |
+| Cached question | 10.808 | 0.684 | 11.348 | 6.912 |
+| Older scan | 11.643 | 11.905 | 12.358 | 12.379 |
+| Existing coding stream | 0.102 | 0.101 | 13.298 | 13.305 |
+
+First content arrived **15.81× sooner** on the cached question. Completion improved by **1.64×**. Once streaming began, the cached reply shared GPU time with the scan. Its median decode rate fell from 64.79 to 5.53 tokens/s and its longest gap between content events increased from 18 to 183 ms. The existing coding stream had a maximum gap of 362 ms in both runs. All nine ledger responses matched. The first two coding streams changed while all token counts stayed the same.
+
+The [batched default](split-default.jsonl.gz) left the request in line and returned all 12 control responses. Median first content on that request was 10.820 seconds. We also repeated the original [two-client](split-serial.jsonl.gz) and [three-client](split-mixed.jsonl.gz) tests with the new worker.
+
+Use `cached_turn.py --two-steps` as described in [the client instructions](../../README.md#cached-continuations-during-long-reads). Run [the earlier build](https://github.com/kais58/qwengine-mlx/commit/8f055490d19b00b6bd4fc5170b8df9bc34da65a4) with the new client for the control. [Scheduling tests](../../../../metal/tests/test_cached_turn.py) record the order of prompt and decode calls for tails of 0, 192, 256, 257 and 512 tokens. They also cancel the older scan or the queued continuation between its two steps.
 
 ## End of file checkpoints
 

@@ -290,69 +290,78 @@ def fences(checkpoint):
             )
 
 
+def turn_streams(name, tails, live):
+    data = read(name)
+    items = {r["case"]: r for r in data}
+    assert len(items) == len(data) == (12 if live else 9)
+    for key, row in items.items():
+        validate_stream(row)
+        if key.endswith("/live"):
+            assert count(row) == 192 and row["finish"] == "length"
+        else:
+            assert row["hits"] == [True] * 3
+            assert len(row["expected"]) == 3
+            assert all(x.lower() in row["text"].lower() for x in row["expected"])
+    for i, tail in enumerate(tails):
+        scan, reply, seed = [items[f"turn/{i}/" + k] for k in ("scan", "reply", "seed")]
+        assert not cached(seed) and not cached(scan)
+        assert seed["usage"]["prompt_tokens"] == 4097
+        assert scan["usage"]["prompt_tokens"] == 16385
+        assert seed["expected"] == reply["expected"]
+        assert scan["start"] < reply["start"] < scan["events"][0]
+        assert cached(reply) == 4096
+        assert reply["usage"]["prompt_tokens"] == 4097 + tail
+        if live:
+            other = items[f"turn/{i}/live"]
+            assert other["events"][0] <= scan["start"] and reply["start"] < other["end"]
+    return items
+
+
 def turns():
-    for profile in ("serial", "mixed"):
-        before = {}
-        release = ("default", "opt") if profile == "mixed" else ("default",)
-        for mode in ("before", "after", *release):
-            data = read(f"turns-{profile}-{mode}")
-            items = {r["case"]: r for r in data}
-            assert len(items) == len(data) == (9 if profile == "serial" else 12)
+    for profile, tails in (
+        ("serial", (513, 0, 513)),
+        ("mixed", (192, 0, 192)),
+        ("split", (512, 257, 384)),
+    ):
+        files = {
+            "before": f"turns-{profile}-before",
+            "after": f"turns-{profile}-after",
+            "default": f"turns-{profile}-default",
+        }
+        if profile == "mixed":
+            files["opt"] = "turns-mixed-opt"
+        if profile == "split":
+            files = {tag: "split-" + tag for tag in files}
+        else:
+            files["repeat"] = "split-" + profile
+        for mode, name in files.items():
+            items = turn_streams(name, tails, profile != "serial")
+            if mode == "before":
+                before = items
+            changed = set()
             for key, row in items.items():
-                validate_stream(row)
-                if key.endswith("/live"):
-                    assert count(row) == 192 and row["finish"] == "length"
-                else:
-                    assert row["hits"] == [True] * 3
-                    assert len(row["expected"]) == 3
-                    assert all(
-                        x.lower() in row["text"].lower() for x in row["expected"]
-                    )
-                if mode == "before":
-                    before[key] = row
-                else:
-                    ref = before[key]
-                    assert row["usage"] == ref["usage"]
-                    assert row["finish"] == ref["finish"]
-                    changed = (
-                        profile == "mixed"
-                        and mode != "default"
-                        and key
-                        in {
-                            "turn/0/live",
-                            "turn/1/live",
-                        }
-                    )
-                    assert (row["text"] != ref["text"]) == changed
-                    if changed:
-                        print("different text", key)
+                ref = before[key]
+                assert row["usage"] == ref["usage"]
+                assert row["finish"] == ref["finish"]
+                assert row.get("expected") == ref.get("expected")
+                if row["text"] != ref["text"]:
+                    changed.add(key)
+            expected_changes = (
+                {"turn/0/live", "turn/1/live"}
+                if profile != "serial" and mode not in ("before", "default")
+                else set()
+            )
+            assert changed == expected_changes
+            print(profile, mode, "different text", sorted(changed))
             if mode == "after":
                 candidate = items
-            if mode in release:
+            if mode not in ("before", "after"):
                 comparison = (
-                    before if mode == "default" and profile == "mixed" else candidate
+                    before if mode == "default" and profile != "serial" else candidate
                 )
                 assert all(
                     comparison[k]["text"] == row["text"] for k, row in items.items()
                 )
-            for i in range(3):
-                scan, reply, seed = [
-                    items[f"turn/{i}/" + k] for k in ("scan", "reply", "seed")
-                ]
-                assert not cached(seed) and not cached(scan)
-                assert seed["usage"]["prompt_tokens"] == 4097
-                assert scan["usage"]["prompt_tokens"] == 16385
-                assert seed["expected"] == reply["expected"]
-                assert scan["start"] < reply["start"] < scan["events"][0]
-                assert cached(reply) == 4096
-                tail = 0 if i == 1 else (513 if profile == "serial" else 192)
-                assert reply["usage"]["prompt_tokens"] == 4097 + tail
-                if profile == "mixed":
-                    live = items[f"turn/{i}/live"]
-                    assert (
-                        live["events"][0] <= scan["start"]
-                        and reply["start"] < live["end"]
-                    )
             for part in ("reply", "scan", "live"):
                 selection = [r for k, r in items.items() if k.endswith("/" + part)]
                 if selection:
