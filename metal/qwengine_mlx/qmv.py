@@ -19,9 +19,9 @@ def project(layer, x, groups=None, *, up=None):
     shape = (1, x.shape[1], 8, n) if routed else (1, x.shape[1], n)
     # Unused inputs of the dense and down specializations are aliases.
     extra = up if gated else layer
-    # Tile dense projections in groups of at most eight. Specialize the
-    # short path as before, including the per-expert groups of four.
-    rows = GROUP if routed else min(x.shape[1], 8)
+    # Four rows per tile improve occupancy on wider lookups. Keep the
+    # whole short draft in one tile and reuse the per-expert groups.
+    rows = GROUP if routed else (4 if x.shape[1] >= 16 else min(x.shape[1], 8))
     tiles = len(groups) if routed else (x.shape[1] + rows - 1) // rows
     weights = layer.weight, layer.scales, layer.biases
     second = extra.weight, extra.scales, extra.biases
@@ -33,13 +33,13 @@ def project(layer, x, groups=None, *, up=None):
             ("T", x.dtype),
             ("K", x.shape[-1]),
             ("ROWS", rows),
-            ("TILED", not routed and tiles > 1),
+            ("PARTIAL", not routed and x.shape[1] % rows != 0),
             ("ROUTED", routed),
             ("GATED", gated),
             ("STRIDE", 8 if routed and x.ndim == 3 else 1),
         ],
         grid=((32 if gated else 16) * n, tiles, 1),
-        threadgroup=(128, 1, 1),
+        threadgroup=(64 if routed and x.shape[1] >= 64 else 128, 1, 1),
         output_shapes=[shape],
         output_dtypes=[x.dtype],
     )[0]
@@ -52,6 +52,25 @@ def peer_groups(indices):
         grid=(indices.size, 1, 1),
         threadgroup=(64, 1, 1),
         output_shapes=[(indices.size, GROUP + 2)],
+        output_dtypes=[mx.uint32],
+    )[0]
+
+
+def compact_groups(indices):
+    """Pack up to 1,024 routes to 256 experts in one threadgroup."""
+    n = indices.size
+    if not 512 <= n <= 1024 or indices.shape != (1, n // 8, 8):
+        raise ValueError("expected eight routes on each of 64 to 128 rows")
+    threads = (n + 31) // 32 * 32
+    # Each nonempty expert gets one group. Each additional group
+    # requires at least GROUP more routes to the same expert.
+    capacity = 256 + (n - 256) // GROUP
+    return kernel("compact_groups", ("idx",), "groups")(
+        inputs=[indices],
+        template=[("ROWS", GROUP)],
+        grid=(threads, 1, 1),
+        threadgroup=(threads, 1, 1),
+        output_shapes=[(capacity, GROUP + 2)],
         output_dtypes=[mx.uint32],
     )[0]
 
@@ -165,6 +184,8 @@ class MetalSwitch(nn.Module):
             # Sorted MLX gather_qmm uses matrix products once at least
             # four routes per expert are present on average (8 * 128 / 256).
             return grouped(layer, x, indices)
-        groups = peer_groups(indices)
+        groups = (
+            compact_groups(indices) if 64 <= x.shape[1] <= 128 else peer_groups(indices)
+        )
         hidden = project(layer.gate_proj, x, groups, up=layer.up_proj)
         return project(layer.down_proj, hidden, groups)

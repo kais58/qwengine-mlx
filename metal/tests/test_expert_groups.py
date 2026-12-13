@@ -7,7 +7,13 @@ from mlx import nn
 from mlx_lm.layers.moe import SwitchGLU
 
 from qwengine_mlx.ordered import ordered
-from qwengine_mlx.qmv import GROUP, MetalSwitch, expert_tiles, peer_groups
+from qwengine_mlx.qmv import (
+    GROUP,
+    MetalSwitch,
+    compact_groups,
+    expert_tiles,
+    peer_groups,
+)
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
@@ -33,6 +39,39 @@ class ExpertTests(unittest.TestCase):
                     )
                     seen.extend(slots[:count])
                 self.assertEqual(sorted(seen), list(range(8 * m)))
+
+    def test_compact_groups_have_one_owner_per_route(self):
+        for m in (64, 65, 93, 96, 125, 127, 128):
+            for unique in (1, 8, 137, 256):
+                # Mix a long run and scattered experts. With 256 experts
+                # and all spare routes to one expert, the bound is tight.
+                n = 8 * m
+                raw = (
+                    [i % unique for i in range(n)]
+                    if unique < 256
+                    else (list(range(256)) + [255] * (n - 256))
+                )
+                with self.subTest(rows=m, experts=unique):
+                    idx = mx.array(raw, mx.uint32).reshape(1, m, 8)
+                    groups = compact_groups(idx).tolist()
+                    seen = []
+                    totals = {}
+                    for count, expert, *slots in groups:
+                        if not count:
+                            continue
+                        self.assertLessEqual(count, GROUP)
+                        totals[expert] = totals.get(expert, 0) + 1
+                        for route in slots[:count]:
+                            self.assertEqual(raw[route], expert)
+                            seen.append(route)
+                    self.assertEqual(sorted(seen), list(range(n)))
+                    self.assertEqual(
+                        totals,
+                        {i: (raw.count(i) + GROUP - 1) // GROUP for i in set(raw)},
+                    )
+        for m in (63, 129):
+            with self.assertRaises(ValueError):
+                compact_groups(mx.zeros((1, m, 8), mx.uint32))
 
     def test_wide_groups_cover_sorted_routes_once(self):
         for rows in (8, 16):
@@ -102,7 +141,7 @@ class ExpertTests(unittest.TestCase):
         expected = mx.concatenate(
             [layer(x[:, i : i + 1], ids[:, i : i + 1]) for i in range(128)], axis=1
         )
-        for width in (9, 17, 32, 64, 127, 128):
+        for width in (9, 15, 16, 17, 32, 63, 64, 65, 127, 128):
             with self.subTest(width=width):
                 actual = view(x[:, :width], ids[:, :width])
                 self.assertTrue(mx.array_equal(actual, expected[:, :width]).item())
