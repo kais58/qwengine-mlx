@@ -6,6 +6,8 @@ In the [first test of new sequences](HISTORY.md), each prompt supplies a single 
 
 The [previous release](RELEASE.md) reached **543 tokens/s** in matching mode and **1,291 tokens/s** with the fast override on 18 cold file edits. All files were correct. The next 18 open-ended requests omitted the override and matched the original replies at **150 tokens/s**. With a shared original file and a different instruction, the fast option reduced median whole-request time from 21.36 to 1.54 seconds.
 
+The [extra chat checkpoint](TURNS.md) reduced the time for 50 one-token replies from 12.565 to 6.529 seconds. It changed five answers. With the option off, the same build reproduced all 400 original replies.
+
 On [48 short edits during long reads](DISPATCH.md), median completion time dropped from 13.29 to 2.63 seconds. The longer requests took 3.08 seconds more. All 304 answers matched and overall throughput barely changed.
 
 On a [repeated 123,948-token request](RENDER.md), reusing token IDs during a template check cut the first-event wait from 273 to 222 ms. The initial read still took about 76 seconds.
