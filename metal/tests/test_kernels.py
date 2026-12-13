@@ -12,7 +12,7 @@ from qwengine_mlx.backend import (
     select_experts,
     stream_mix,
 )
-from qwengine_mlx.delta import delta_conv, delta_gate
+from qwengine_mlx.delta import _DeltaStep, delta_conv, delta_gate
 from qwengine_mlx.streams import inject_norm
 
 
@@ -74,6 +74,40 @@ class KernelTests(unittest.TestCase):
                 norm = mx.fast.rms_norm(x, weight, eps=1e-6)
                 out = (norm * mx.sigmoid(z.astype(mx.float32))).astype(x.dtype)
                 self.assertTrue(mx.array_equal(delta_gate(x, z, weight), out).item())
+
+    @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+    def test_partial_delta_commit_uses_only_the_retained_rows(self):
+        from mlx_lm.kernels.gated_delta import gated_delta_kernel
+
+        mx.random.seed(309)
+        for width, count in ((2, 1), (8, 2), (8, 7), (128, 33), (768, 767)):
+            with self.subTest(width=width, count=count):
+
+                def sample(*shape):
+                    return mx.random.normal((1, width, *shape)).astype(mx.bfloat16)
+
+                inputs = mx.random.normal((1, width + 3, 8192)).astype(mx.bfloat16)
+                initial = mx.random.normal((1, 32, 128, 128))
+                q = sample(16, 128)
+                k = mx.fast.rms_norm(sample(16, 128), None, eps=1e-6) * (128**-0.5)
+                v = sample(32, 128)
+                g = mx.random.uniform(0.5, 1.0, (1, width, 32))
+                beta = mx.sigmoid(sample(32))
+                rows = (q, k, v, g, beta)
+                _, expected = gated_delta_kernel(*(x[:, :count] for x in rows), initial)
+                # Even a nonfinite discarded suffix must never enter the state.
+                v[:, count:] = float("nan")
+                cache = [inputs[:, -3:], None]
+                step = _DeltaStep(cache, inputs, initial, None, k, v, g, beta)
+                step.truncate(count)
+                self.assertTrue(
+                    mx.array_equal(cache[0], inputs[:, count : count + 3]).item()
+                )
+                self.assertTrue(
+                    mx.array_equal(
+                        cache[1].view(mx.uint32), expected.view(mx.uint32)
+                    ).item()
+                )
 
     def test_expert_order_including_ties(self):
         mx.random.seed(917)

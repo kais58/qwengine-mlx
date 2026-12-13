@@ -33,12 +33,24 @@ def delta_gate(x, z, weights):
     )[0]
 
 
+def _fold_state(k, v, g, beta, initial, count):
+    """Advance the FP32 state without producing outputs from a rejected block."""
+    return kernel("delta_fold", ("k", "v", "g", "beta", "before", "count"), "after")(
+        inputs=[k, v, g, beta, initial, count],
+        template=[("LANES", 8)],
+        grid=(4096 * 8, 1, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[initial.shape],
+        output_dtypes=[initial.dtype],
+    )[0]
+
+
 @dataclass
 class _DeltaStep:
     cache: object
     inputs: mx.array
     initial: mx.array
-    q: mx.array
+    q: mx.array | None
     k: mx.array
     v: mx.array
     g: mx.array
@@ -48,6 +60,11 @@ class _DeltaStep:
         window = self.cache[0].shape[1]
         self.cache[0] = mx.contiguous(self.inputs[:, count : count + window])
 
+        if self.q is None:
+            self.cache[1] = _fold_state(
+                self.k, self.v, self.g, self.beta, self.initial, count
+            )
+            return
         _, self.cache[1] = gated_delta_kernel(
             self.q[:, :count],
             self.k[:, :count],
@@ -119,7 +136,12 @@ class MetalDelta(nn.Module):
         g = compute_g(layer.A_log, layer.in_proj_a(x), layer.dt_bias)
         beta = mx.sigmoid(layer.in_proj_b(x))
         if self._steps is not None:
-            self._steps.append(_DeltaStep(cache, seq, cache[1], q, k, v, g, beta))
+            # With a single chain, upstream's accepted path is just a prefix.
+            # Only the generic replay needs to hold the queries for readout.
+            fold = fused and g.ndim == 3 and cache[1].dtype == mx.float32
+            self._steps.append(
+                _DeltaStep(cache, seq, cache[1], None if fold else q, k, v, g, beta)
+            )
         out, cache[1] = gated_delta_kernel(q, k, v, g, beta, cache[1])
         cache.advance(length)
         z = layer.in_proj_z(x).reshape(batch, length, layer.n_v, layer.dv)
