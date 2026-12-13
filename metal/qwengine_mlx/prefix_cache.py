@@ -117,7 +117,37 @@ def _record_branch(worker, chunk, generation, room, position):
     return count
 
 
-def learn_branches(worker, *, record=False):
+def _file_delimiters(tokenizer):
+    """Identify a code fence followed by a newline in this tokenizer."""
+    endings = set()
+    for fence in ("```", "~~~"):
+        for line_break in ("\n", "\n\n"):
+            pair = tokenizer.encode(fence + line_break, add_special_tokens=False)
+            if len(pair) == 2 and tokenizer.decode(pair[:1]) == fence:
+                endings.add(tuple(pair))
+    return endings
+
+
+def _file_boundary(request, cached, endings):
+    """Retain a whole file when the short instruction comes after it."""
+    tokens = request.tokens
+    end = len(tokens) - 1
+    if not endings or end - cached < 1032:
+        return None
+    # Skip a terminal fence right before the assistant template. Look for
+    # a second fence with a short tail, and at least a chunk of code.
+    for pos in range(end - 8, max(end - 256, cached + 1024) - 1, -1):
+        if tokens[pos - 2 : pos] not in endings:
+            continue
+        fence = tokens[pos - 2]
+        if fence not in tokens[: min(512, pos - 1024)]:
+            continue
+        if not any(0 <= pos - p < 1024 for p, _ in request.checkpoints):
+            return pos
+    return None
+
+
+def learn_branches(worker, *, record=False, tokenizer=None):
     store = worker._cache_store
     if (
         store.max_size < 4
@@ -128,6 +158,7 @@ def learn_branches(worker, *, record=False):
     start = worker._start_prefill
     step = worker._config.prefill_step_size
     record = record and step == 1024
+    endings = _file_delimiters(tokenizer) if record and tokenizer is not None else set()
 
     def start_with_branch(generation):
         position = None
@@ -145,6 +176,10 @@ def learn_branches(worker, *, record=False):
             and getattr(generation.request.params, "speculative", True)
         ):
             position = _branch_point(*args, step=1)
+            if position is None:
+                position = _file_boundary(
+                    generation.request, generation.num_cached, endings
+                )
             if position and (position - generation.num_cached) % step == 0:
                 # No replay needed. In particular, the very first chunk
                 # starts without any DeltaNet state to replay from.

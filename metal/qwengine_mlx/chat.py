@@ -116,6 +116,7 @@ class QwenEngine(Engine):
                 learn_branches(
                     self._worker,
                     record=bool(lookup_width and self._decode_buffers),
+                    tokenizer=self._budget_tokenizer,
                 )
                 allow_cached_turn(self._worker)
         decoding = self._worker._decoding

@@ -91,6 +91,16 @@ With the HTTP worker stopped, run the following against the pinned model.
 
 The first checks score each token individually and in blocks of 9 to 128 on the same prefilled state. After a full or partial commit they compare every retained logit and each active cache array. The timing trial reuses the same 3,411-token prefix and supplies 384 more tokens in blocks of different widths. It checks all greedy choices and final states before reporting the median of three timed trials at each width. These are verification rows per second, with perfect candidate input supplied for free. See the HTTP tests for actual generation.
 
+For two independent changes to each of three shared files, use an empty prompt cache for each mode.
+
+```bash
+b=benchmarks/metal
+.venv/bin/python "$b/long_edits.py" --pairs --output pairs-matching.jsonl
+.venv/bin/python "$b/long_edits.py" --pairs --fast --output pairs-fast.jsonl
+```
+
+The file comes first in each of these prompts. Only the final instruction changes. Compare the two requests for each file separately. The first request has to read the file and create the checkpoint. The second should report cached tokens through the end of the code block.
+
 ## Cached continuations during long reads
 
 On a fresh worker using the combined matching profile with the usual 1,024-token prompt steps, run

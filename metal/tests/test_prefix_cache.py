@@ -10,12 +10,40 @@ from qwengine_mlx.chat import Engine, GenerationParams, QwenEngine
 
 from qwengine_mlx.prefix_cache import (
     RecurrentPromptTrie,
+    _file_boundary,
+    _file_delimiters,
     branch_request,
     learn_branches,
 )
 
 
 class RecurrentPrefixTests(unittest.TestCase):
+    def test_file_boundary_requires_code_and_an_instruction_after_it(self):
+        tokenizer = SimpleNamespace(
+            encode=lambda text, **kwargs: (
+                [7, text.count("\n")] if text[0] == "`" else [6]
+            ),
+            decode=lambda ids: "```" if ids == [7] else "other",
+        )
+        endings = _file_delimiters(tokenizer)
+        self.assertEqual(endings, {(7, 1), (7, 2)})
+        source = [8] * 32 + [7, 4] + [9] * 1250
+        for fence in ([7, 1], [7, 2]):
+            prompt = source + fence + [3] * 22
+            r = Request(prompt)
+            self.assertEqual(_file_boundary(r, 0, endings), len(source) + 2)
+            self.assertIsNone(_file_boundary(r, 500, endings))
+            checkpoint = Request(prompt, checkpoints=((1100, CheckpointKind.USER),))
+            self.assertIsNone(_file_boundary(checkpoint, 0, endings))
+        for tokens in (
+            source + [7, 6] + [3] * 60,
+            source + [7, 1] + [3] * 6,
+            source + [7, 1] + [3] * 300,
+            [8] * 1500 + [7, 1] + [3] * 64,
+            [8] * 500 + [7] + [8] * 800 + [7, 1] + [3] * 32,
+        ):
+            self.assertIsNone(_file_boundary(Request(tokens), 0, endings))
+
     def test_aligned_branch_and_opt_out_reuse_chunk_checkpoint(self):
         for shared, opt_in in ((1024, True), (2048, True), (2073, False)):
             tokens = list(range(shared))
