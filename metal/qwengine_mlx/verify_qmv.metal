@@ -82,6 +82,46 @@ for (uint start = 0; start < K; start += 32 * E) {
         }
     }
 }
+// Upstream 870bdaf reduces independent outputs together. On the M4,
+// simd_sum combines low lane bits first. Each exchange fixes another
+// output bit: field, then the two bits of the row within the tile.
+// Unused rows have zero partials and never write an output.
+if constexpr (STRIPES && ROWS == 4) {
+    float pair[4];
+    #pragma unroll
+    for (uint t = 0; t < 4; ++t) {
+        float a = partial[t][0], b = partial[t][1];
+        pair[t] = ((lane & 1) ? b : a) + simd_shuffle_xor((lane & 1) ? a : b, 1);
+    }
+    #pragma unroll
+    for (uint t = 0; t < 2; ++t) {
+        float a = pair[2 * t], b = pair[2 * t + 1];
+        pair[t] = ((lane & 2) ? b : a) + simd_shuffle_xor((lane & 2) ? a : b, 2);
+    }
+    float value = ((lane & 4) ? pair[1] : pair[0])
+                  + simd_shuffle_xor((lane & 4) ? pair[0] : pair[1], 4);
+    value += simd_shuffle_xor(value, 8);
+    value += simd_shuffle_xor(value, 16);
+    T first = T(value), second;
+    if constexpr (GATED) second = T(simd_shuffle_xor(value, 1));
+
+    const uint row = lane / 2;
+    if (row >= count || (GATED && (lane & 1))) return;
+    uint address;
+    if constexpr (ROUTED)
+        address = groups[thread_position_in_grid.y * (ROWS + 2) + 2 + row];
+    else
+        address = (TILED ? thread_position_in_grid.y * ROWS : 0) + row;
+    uint index = address * n + channel;
+    if constexpr (GATED) {
+        auto p = 1 / (1 + metal::precise::exp(metal::abs(first)));
+        T weight = T(first < 0 ? p : 1 - p);
+        out[index] = (first * weight) * second;
+    } else {
+        out[index + (lane & 1)] = first;
+    }
+    return;
+}
 #pragma unroll
 for (uint t = 0; t < ROWS; ++t) {
     if (t >= count) continue;

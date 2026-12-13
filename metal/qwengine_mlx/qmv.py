@@ -1,5 +1,7 @@
 """Share affine Q4 weight reads across short groups of independent vectors."""
 
+from functools import cache
+
 import mlx.core as mx
 from mlx import nn
 from mlx_lm.layers.common import SwiGLU
@@ -9,6 +11,12 @@ from .kernels import kernel
 from .options import MATCH_LOOKUP_LIMIT
 
 GROUP = 4
+
+
+@cache
+def _striped_reductions():
+    # Preserve simd_sum on GPUs whose shuffle tree hasn't been checked.
+    return mx.device_info().get("device_name") in ("Apple M4", "Apple M4 Max")
 
 
 def _activation_sums(x):
@@ -51,6 +59,7 @@ def project(layer, x, groups=None, *, up=None):
             ("T", x.dtype),
             ("K", x.shape[-1]),
             ("ROWS", rows),
+            ("STRIPES", _striped_reductions()),
             ("TILED", not routed and tiles > 1),
             ("PARTIAL", not routed and x.shape[1] % rows != 0),
             ("PRECOMPUTE", shared),

@@ -78,6 +78,28 @@ class OrderedTests(unittest.TestCase):
                     self.assertEqual(layer(x[:, 1:2])[0, 0, 0].item(), 1.0)
                     self.check_widths(layer, x)
 
+    def test_cancellation_across_simd_lanes(self):
+        # All ordered pairs of shuffle distances. When the two large
+        # terms meet first the unit survives, otherwise it is rounded away.
+        for k in (256, 512, 2048):
+            layer = nn.QuantizedLinear(k, 64, bias=False, group_size=64, bits=4)
+            layer.weight = mx.full(layer.weight.shape, 0x11111111, mx.uint32)
+            layer.scales = mx.ones(layer.scales.shape, mx.bfloat16)
+            layer.biases = mx.zeros(layer.biases.shape, mx.bfloat16)
+            stride = 8 if k == 256 else 16
+            cases = []
+            for i in range(5):
+                for j in range(5):
+                    if i == j:
+                        continue
+                    row = [0.0] * k
+                    row[0] = 2.0**34
+                    row[stride << i] = -(2.0**34)
+                    row[stride << j] = 1.0
+                    cases.append(row)
+            x = mx.array((cases * 7)[: MATCH_LOOKUP_LIMIT + 1], mx.bfloat16)
+            self.check_widths(layer, x[None])
+
     def test_high_dynamic_range_partial_tile(self):
         # Small differences in the intermediate sums are easier to expose
         # when terms in the same group have widely varying exponents.
