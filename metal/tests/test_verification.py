@@ -9,7 +9,7 @@ import mlx.core as mx
 from mlx_lm.models.cache import ArraysCache, CacheList, LRUPromptCache
 from mlx_lm.models.qwen4_exp.config import ModelArgs
 from mlx_lm.models.qwen4_exp.model import Model
-from mlx_lm.sample_utils import apply_top_p
+from mlx_lm.sample_utils import apply_min_p, apply_top_k, apply_top_p
 
 from qwengine_mlx.backend import MetalGatedResidual, MetalNGramEmbedding
 from qwengine_mlx.chat import GenerationParams
@@ -17,7 +17,7 @@ from qwengine_mlx.draft import Drafter, _Tap, keep_draft_context, prompt_ids
 from qwengine_mlx.prefix_cache import _record_branch
 from qwengine_mlx.speculative import (
     Lookup,
-    _nucleus_sampler,
+    _filtered_sampler,
     _singletons,
     VerifiedRow,
     SpeculativeDecoding,
@@ -94,6 +94,67 @@ class NucleusTests(unittest.TestCase):
                 )
                 self.assertTrue(mx.all(~fixed | valid).item())
 
+    def test_only_bypass_one_native_survivor_after_all_filters(self):
+        mx.random.seed(882)
+        for dtype in (mx.bfloat16, mx.float32):
+            scores = mx.random.normal((36, 2048)).astype(dtype)
+            scores[:, 11] = mx.linspace(3, 30, 36)
+            scores[:2, 11:13] = 36  # tied maxima
+            scores[2, :] = -float("inf")
+            scores[2, 17] = 0
+            scores[3:6, :] = -20
+            scores[3:6, 0] = 0
+            scores[3:6, 1] = mx.array([-2.31, -2.302585, -2.3])
+            lp = scores - mx.logsumexp(scores, axis=-1, keepdims=True)
+            for p, k, minimum in (
+                (0.95, 20, 0.0),
+                (0.96, 16, 0.05),
+                (0.95, 0, 0.1),
+                (0.9, 1, 0.01),
+                (1.0, 1, 0.0),
+                (1.0, 20, 0.1),
+                (0.99, 5, 1.0),
+                (0.98, 0, 0.1),
+            ):
+                with self.subTest(dtype=dtype, p=p, k=k, minimum=minimum):
+                    fixed = _singletons(lp, p, top_k=k, min_p=minimum)
+                    self.assertFalse(mx.any(fixed[:2]).item())
+                    self.assertTrue(fixed[2].item())
+                    native = apply_top_p(lp, p) if p < 1 else lp
+                    if minimum:
+                        native = apply_min_p(native, minimum)
+                    if k:
+                        native = apply_top_k(native, k)
+                    valid = (mx.isfinite(native).sum(axis=-1) == 1) & (
+                        mx.argmax(native, axis=-1) == mx.argmax(lp, axis=-1)
+                    )
+                    self.assertTrue(mx.all(~fixed | valid).item())
+
+    def test_copy_width_and_sampler_for_combined_filters(self):
+        for p, k, minimum, width in (
+            (0.95, 20, 0.0, 768),
+            (0.9, 20, 0.05, 768),
+            (1.0, 20, 0.05, 768),
+            (0.98, 0, 0.05, 768),
+            (1.0, 1, 0.0, 768),
+            (1.0, 20, 0.0, 128),
+            (0.99, 20, 0.0, 128),
+        ):
+            params = GenerationParams(temperature=0.7, top_p=p, top_k=k, min_p=minimum)
+            request = SimpleNamespace(tokens=range(300), params=params)
+            generation = SimpleNamespace(request=request, max_tokens=512)
+            queue = SpeculativeDecoding(Mock(), None, None, {"test": 1}, None, 1024, 8)
+            sampler = Mock()
+            with (
+                self.subTest(p=p, k=k, minimum=minimum),
+                patch("qwengine_mlx.speculative.VerifiedRow") as row,
+            ):
+                queue.add(generation, sampler=sampler, logits_processors=[])
+                self.assertEqual(row.call_args.args[5], width)
+                self.assertEqual(
+                    row.call_args.kwargs["sampler"] is sampler, width == 128
+                )
+
     def test_uncertain_rows_retain_order_and_bound_the_sort(self):
         calls = []
 
@@ -101,7 +162,7 @@ class NucleusTests(unittest.TestCase):
             calls.append(len(rows))
             return mx.full((len(rows),), 4)
 
-        wrapped = _nucleus_sampler(sample, 0.95)
+        wrapped = _filtered_sampler(sample, 0.95)
         scores = mx.zeros((600, 30))
         scores[1::2, 17] = 30
         lp = scores - mx.logsumexp(scores, axis=-1, keepdims=True)

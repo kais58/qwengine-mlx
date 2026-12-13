@@ -1,6 +1,7 @@
 """Single-row target verification, with the normal MLX-LM text reader."""
 
 import keyword
+import math
 import re
 from collections import deque
 from contextlib import nullcontext
@@ -293,8 +294,18 @@ def accepted_count(proposed, predicted, eos):
     return len(predicted)
 
 
-def _singletons(logprobs, top_p):
-    """Sufficient condition for MLX-LM top-p to retain exactly one token."""
+def _singletons(logprobs, top_p, *, top_k=0, min_p=0.0):
+    """Prove a unique survivor of MLX-LM's top-p, min-p, top-k chain."""
+    # Top-p always keeps the maximum and never raises another score.
+    # A unique best suffices for k=1. Otherwise a single score that meets
+    # min-p before top-p will also be the only one to meet it afterwards.
+    if top_k == 1 or (top_p > 0.96 and min_p):
+        best = mx.max(logprobs, axis=-1, keepdims=True)
+        cutoff = best if top_k == 1 else best + math.log(min_p)
+        return mx.sum(logprobs >= cutoff, axis=-1) == 1
+
+    # If top-p leaves just one finite score, neither min-p nor a valid
+    # top-k can remove it. That's the only row we bypass here.
     # apply_top_p uses the mass of these FP32 exponentials before temperature.
     # A strict majority excludes ties. Give the two positive reductions room
     # for different summation order. Even 248320 successive FP32 additions
@@ -306,14 +317,14 @@ def _singletons(logprobs, top_p):
     return mx.max(mass, axis=-1) > max(0.53, 1.04 * top_p) * mx.sum(mass, axis=-1)
 
 
-def _nucleus_sampler(sample, top_p):
+def _filtered_sampler(sample, top_p, *, top_k=0, min_p=0.0):
     """Avoid sorting a whole vocabulary for each deterministic row of a copy."""
 
     def sample_block(logprobs):
         if len(logprobs) < 32:
             return sample(logprobs)
         best = mx.argmax(logprobs, axis=-1)
-        fixed = _singletons(logprobs, top_p)
+        fixed = _singletons(logprobs, top_p, top_k=top_k, min_p=min_p)
         mx.eval(best, fixed)
         remaining = [i for i, sure in enumerate(fixed.tolist()) if not sure]
         # Preserve the native distribution on every uncertain row. Keep
@@ -645,11 +656,11 @@ class SpeculativeDecoding:
             if (
                 self.limits
                 and width > 128
-                and 0 < params.top_p <= 0.96
-                and not params.top_k
-                and not params.min_p
+                and (0 < params.top_p <= 0.96 or params.top_k == 1 or params.min_p)
             ):
-                sampler = _nucleus_sampler(sampler, params.top_p)
+                sampler = _filtered_sampler(
+                    sampler, params.top_p, top_k=params.top_k, min_p=params.min_p
+                )
                 width = min(width, 768)
             else:
                 width = min(width, 128)
