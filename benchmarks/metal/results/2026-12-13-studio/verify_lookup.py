@@ -26,9 +26,9 @@ ORIGINAL = HERE.parent / "2026-12-12-studio"
 REPO = HERE.parents[3]
 
 
-def blocks():
-    prefill("lookup-prefill", "lookup-small")
-    rows = read("lookup-blocks")
+def blocks(series="lookup"):
+    prefill(f"{series}-prefill", f"{series}-small")
+    rows = read(f"{series}-blocks")
     checks, times = rows[: len(WIDE)], rows[len(WIDE) :]
     for (offset, width, keep), r in zip(WIDE, checks, strict=True):
         assert r == dict(
@@ -65,17 +65,20 @@ def generation():
     print("multilingual", summarize(baseline, measured))
 
 
-def earlier(tag, checkpoint):
+def earlier(tag, checkpoint, series="lookup"):
     before = streams(
         [ORIGINAL / "edits-before.jsonl.gz", ORIGINAL / "before.jsonl.gz"],
         require_checked=True,
     )
-    candidate = streams([HERE / f"lookup-{tag}.jsonl.gz"], require_checked=True)
+    candidate = streams([HERE / f"{series}-{tag}.jsonl.gz"], require_checked=True)
     groups = {"revision", "source", "generated"}
     if tag == "override":
         groups.add("open")
+        if series == "packed":
+            groups.remove("revision")
     paired = {k: r for k, r in before.items() if group(k) in groups}
-    assert len(paired) == (48 if tag == "override" else 30)
+    expected = dict(lookup=48, packed=36)[series] if tag == "override" else 30
+    assert len(paired) == expected
     if checkpoint:
         check_edits(paired, checkpoint)
         check_edits(candidate, checkpoint)
@@ -139,9 +142,14 @@ def edits(checkpoint):
             assert tasks[key] == (None, limit, exp)
             tasks[key] = (m, limit, exp)
     previous = {}
-    for tag in ("before", "matching", "override"):
-        rows = read("lookup-" + tag)
-        assert len(rows) == {"before": 12, "matching": 50, "override": 68}[tag]
+    for tag, expected_count in (
+        ("before", 12),
+        ("matching", 50),
+        ("override", 68),
+        ("packed", 50),
+    ):
+        rows = read("packed-matching" if tag == "packed" else "lookup-" + tag)
+        assert len(rows) == expected_count
         if tag == "before":
             rows = read("changes-before") + rows
         measured = {r["case"]: r for r in rows if r["case"] in tasks}
@@ -207,9 +215,12 @@ def fences(checkpoint):
         from transformers import AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
-    for tag in ("matching", "override"):
-        old = streams([HERE / f"lookup-{tag}.jsonl.gz"], require_checked=True)
-        new = streams([HERE / f"fences-{tag}.jsonl.gz"], require_checked=True)
+    for tag in ("matching", "override", "packed"):
+        variant = "matching" if tag == "packed" else tag
+        old = streams([HERE / f"lookup-{variant}.jsonl.gz"], require_checked=True)
+        name = "packed-matching" if tag == "packed" else "fences-" + tag
+        updated = streams([HERE / f"{name}.jsonl.gz"], require_checked=True)
+        new = {k: r for k, r in updated.items() if k.startswith("revision/")}
         comparison = report(
             {k: r for k, r in old.items() if k.startswith("revision/")}, new
         )
@@ -226,8 +237,8 @@ def fences(checkpoint):
             for label, data in (("old", old), ("new", new)):
                 print("file", tag, stage, label, metrics([data[key] for key in keys]))
     previous = {}
-    for tag in ("before", "matching", "override"):
-        pairs = read("pairs-" + tag)
+    for tag in ("before", "matching", "override", "packed"):
+        pairs = read("packed-pairs" if tag == "packed" else "pairs-" + tag)
         for (key, messages, limit, expected), r in zip(
             long_edits.file_pairs(REPO), pairs, strict=True
         ):
@@ -362,10 +373,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-edits", type=Path, metavar="CHECKPOINT")
     args = parser.parse_args()
-    blocks()
     generation()
-    for mode in ("matching", "override"):
-        earlier(mode, args.check_edits)
+    for series in ("lookup", "packed"):
+        print("verification series", series)
+        blocks(series)
+        for mode in ("matching", "override"):
+            earlier(mode, args.check_edits, series)
     edits(args.check_edits)
     turns()
     fences(args.check_edits)
