@@ -91,6 +91,20 @@ With the HTTP worker stopped, run the following against the pinned model.
 
 The first checks score each token individually and in blocks of 9 to 128 on the same prefilled state. After a full or partial commit they compare every retained logit and each active cache array. The timing trial reuses the same 3,411-token prefix and supplies 384 more tokens in blocks of different widths. It checks all greedy choices and final states before reporting the median of three timed trials at each width. These are verification rows per second, with perfect candidate input supplied for free. See the HTTP tests for actual generation.
 
+## Timing every eligible matching block
+
+On an idle Studio with the pinned checkpoint, use the following commands.
+
+```bash
+b=benchmarks/metal
+.venv/bin/python "$b/verify_wide.py" wide.json.gz --measure "$CHECKPOINT" --work measurement --seconds 2700
+.venv/bin/python "$b/verify_wide.py" wide.json.gz
+```
+
+Repeat the first command with the same work directory until the table is complete. Omit `--seconds` to run in one session. Each completed offset is saved separately. A restart compares model configuration, device, engine and measurement code, buffer limits, reference text and token hashes. Expect several hours of GPU time. The second command only needs the timing table, NumPy and the checked-in reference data.
+
+The sweep covers each legal start and width through 128 on the six 384-token traces. It keeps the forced thinking delimiter separate. Within each offset the candidate widths run in a deterministic shuffle against independent copies of the same prefix. A final ordinary step advances the prefix. Cloning, prompt processing and forecasting are outside each measurement. The verifier checks every returned token against ordinary generation. The selected schedules then run without cloning three times apiece. A minimum for this table is exact under these conditions. Frequency changes, contention and different algorithms can give different times.
+
 ## Greedy comparisons
 
 On an idle M4 Max, set `DFLASH` to the local draft directory. The worker

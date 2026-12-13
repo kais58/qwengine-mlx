@@ -27,11 +27,11 @@ CASES = tuple(
 )
 
 
-def capacities(case):
+def capacities(case, max_width=MAX_WIDTH):
     # The thinking delimiter can depend on earlier sampled positions.
     # Keep it in its own step, as in VerifiedRow.advance().
     stops = (96, 97, N) if case.endswith("_high") else (N,)
-    return [min(MAX_WIDTH, next(x for x in stops if i < x) - i) for i in range(N)]
+    return [min(max_width, next(x for x in stops if i < x) - i) for i in range(N)]
 
 
 def sweep(caps, width, phase):
@@ -80,13 +80,13 @@ def certify(costs, limits, entry):
         raise ValueError("witness fails to attain bound")
 
 
-def constraints(directory, case):
+def constraints(directory, case, max_width=MAX_WIDTH):
     with (
         np.load(directory / "precision-agreement.npz", allow_pickle=False) as p,
         np.load(directory / "precision-routes.npz", allow_pickle=False) as r,
     ):
         available = proposal_caps(p[case], r[case + "_rounds"])
-    caps = capacities(case)
+    caps = capacities(case, max_width)
     return dict(
         perfect=caps,
         predicted=[min(c, a) for c, a in zip(caps, available, strict=True)],
