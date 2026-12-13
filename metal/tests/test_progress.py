@@ -92,6 +92,92 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(table.count("2.000× | 0.500× |"), 2)
             self.assertIn("1.000× | — |", table)
 
+    def test_agreement_distinguishes_cache_usage_reasoning_and_length(self):
+        item = dict(
+            input_sha256="a",
+            prompt=16,
+            text_sha256="b",
+            reasoning_sha256="c",
+            tokens=6,
+            finish="length",
+            cached=0,
+        )
+
+        def trial(rows):
+            return dict(
+                trial=1, runs=[dict(profile="batch", groups=[rows[:2], rows[2:]])]
+            )
+
+        fresh = trial([item] * 6)
+        prior = trial(
+            [
+                item,
+                dict(item, cached=15),
+                dict(item, tokens=7),
+                dict(item, finish="stop"),
+                dict(item, reasoning_sha256="x"),
+                dict(item, text_sha256="d"),
+            ]
+        )
+        rows = {}
+        p.match(rows, "code-waves", fresh, prior)
+        self.assertEqual(
+            rows["Code waves", "batch"],
+            dict(n=6, same_text=5, same=2, same_cache=5, same_with_equal_cache=1),
+        )
+        with self.assertRaisesRegex(ValueError, "different input"):
+            p.match(
+                {},
+                "code-waves",
+                fresh,
+                trial([item] * 5 + [dict(item, input_sha256="changed")]),
+            )
+        with self.assertRaisesRegex(ValueError, "different trial"):
+            p.match({}, "code-waves", fresh, dict(prior, trial=2))
+        with self.assertRaisesRegex(ValueError, "different launch"):
+            p.match(
+                {}, "code-waves", fresh, dict(prior, runs=[dict(profile="matching")])
+            )
+
+    def test_pair_all_workloads_and_reject_a_missing_order(self):
+        row = dict(
+            input_sha256="a",
+            prompt_sha256="a",
+            prompt=25,
+            text_sha256="b",
+            answer_sha256="b",
+            reasoning_sha256="c",
+            tokens=12,
+            finish="length",
+            cached=0,
+        )
+
+        def trial(i, profiles, **groups):
+            return dict(trial=i, runs=[dict(profile=k, **groups) for k in profiles])
+
+        serial = ("original", "matching", "fast")
+        batch = ("original", "batch", "matching")
+        archives = {
+            "restarts": [trial(i, serial, rows=[row] * 36) for i in range(1, 7)],
+            "code-waves": [
+                trial(i, batch, groups=[[row] * n for n in p.waves.CLIENTS])
+                for i in range(1, 7)
+            ],
+            "answers": [trial(i, serial, rows=[row] * 24) for i in range(1, 7)],
+            "overlap-text": [
+                trial(i, batch, pairs=[dict(code=row, read=row)] * 4)
+                for i in range(1, 7)
+            ],
+        }
+        data = p.agreement(archives, archives)
+        self.assertEqual(len(data), 18)
+        self.assertEqual(sum(r["same_with_equal_cache"] for r in data), 2844)
+        self.assertIn("540/540", p.agreement_table(data))
+        self.assertEqual(sum(r["n"] for r in data if r["task"] == "New text"), 324)
+        archives["overlap-text"].pop()
+        with self.assertRaisesRegex(ValueError, "unexpected number"):
+            p.agreement(archives, archives)
+
     def test_reject_wrong_engine_in_individual_file(self):
         path = self.folder().draft / "trial.json"
         path.write_text(

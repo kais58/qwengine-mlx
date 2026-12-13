@@ -39,11 +39,13 @@ For a saved run, use Python 3.11 or later in a checkout with the matching worker
 
 ```sh
 python3 -IS benchmarks/metal/progress.py report "$out"
-python3 -IS benchmarks/metal/progress.py report "$out" --previous "$earlier"
+python3 -IS benchmarks/metal/progress.py report "$out" --previous "$earlier" --agreement
 python3 -IS benchmarks/metal/progress.py report "$out" --json
 ```
 
 A gain above one means a higher rate, more correct or matching answers, or less time. With `--previous`, the control column shows how the unchanged original performed between those same runs. It can help identify shifts in machine speed. A dash marks a comparison involving a zero count. Each code stream contributes its single longest gap to the p95 gap column. For the concurrency tests, each 32-slot worker uses ordinary batched decoding. The single-decoder matching worker queues simultaneous requests. The full cold comparison and the answer grading use a single active decoder with the original, matching and fast settings. All four comparisons verify input identity, counts and the worker revision.
+
+With `--agreement`, the checker also pairs every request by trial, profile, group and client position. It checks that prompts and input lengths agree, then reports identical visible text, identical text plus reasoning, length and finish reason, and the subset with equal cache counts. It keeps the original control in this table. Concurrent completions can vary even on an unchanged worker. See the [code wave measurements](results/2026-12-13-studio/WAVES.md) for variation between repeated launches.
 
 ### How much faster would a whole request have to get?
 

@@ -49,7 +49,7 @@ def evaluate(suite, records, engine, tok):
     raise ValueError("unknown suite")
 
 
-def collect(folder, engine=None, tok=None):
+def collect(folder, engine=None, tok=None, *, archive=None):
     result = {}
     for task in SUITES:
         records = cold.load([path(folder, task)])
@@ -60,6 +60,8 @@ def collect(folder, engine=None, tok=None):
                 r["worker"] for r in records[0]["runs"] if r["profile"] == "matching"
             )
         result[task] = evaluate(task, records, engine, tok)
+        if archive is not None:
+            archive[task] = records
     return dict(engine=engine, results=result)
 
 
@@ -284,6 +286,91 @@ def render(data, previous=None):
     return "\n".join(lines)
 
 
+def requests(suite, run):
+    """Yield requests in client order, even when timestamps overlap."""
+    if suite == "code-waves":
+        for group in run["groups"]:
+            for item in group:
+                yield "Code waves", item
+    elif suite == "overlap-text":
+        for pair in run["pairs"]:
+            yield "Code during lookup", pair["code"]
+            yield "Lookup", pair["read"]
+    elif suite == "answers":
+        for item in run["rows"]:
+            yield "Short tasks", item
+    elif suite == "restarts":
+        for i, item in enumerate(run["rows"]):
+            yield ("Cold edits" if i < 18 else "New text"), item
+    else:
+        raise ValueError("unrecognized suite")
+
+
+def match(rows, suite, fresh, prior):
+    """Count agreement within a validated pair of whole launch orders."""
+    prompt, answer = (
+        ("input_sha256", "text_sha256")
+        if suite == "code-waves"
+        else ("prompt_sha256", "answer_sha256")
+    )
+    require(fresh["trial"] == prior["trial"], "different trial order")
+    for a, b in zip(fresh["runs"], prior["runs"], strict=True):
+        profile = a["profile"]
+        require(profile == b["profile"], "different launch order")
+        for (label, x), (task, y) in zip(
+            requests(suite, a), requests(suite, b), strict=True
+        ):
+            require(
+                label == task and (x[prompt], x["prompt"]) == (y[prompt], y["prompt"]),
+                "different input",
+            )
+            row = rows.setdefault(
+                (label, profile),
+                dict(n=0, same_text=0, same=0, same_cache=0, same_with_equal_cache=0),
+            )
+            same = x[answer] == y[answer]
+            full = same and all(
+                x[k] == y[k] for k in ("reasoning_sha256", "tokens", "finish")
+            )
+            cache = x["cached"] == y["cached"]
+            row["n"] += 1
+            row["same_text"] += same
+            row["same"] += full
+            row["same_cache"] += cache
+            row["same_with_equal_cache"] += full and cache
+
+
+def agreement(current, previous):
+    """Pair the exact records validated by collect() in each directory."""
+    totals = {}
+    for suite in SUITES:
+        for fresh, prior in zip(current[suite], previous[suite], strict=True):
+            match(totals, suite, fresh, prior)
+    require(
+        sum(v["n"] for v in totals.values()) == 2844, "unexpected number of comparisons"
+    )
+    return [
+        dict(task=task, profile=mode, **row) for (task, mode), row in totals.items()
+    ]
+
+
+def agreement_table(data):
+    lines = [
+        "| Test | Profile | Pairs | Same visible text | Same output | Equal cache count | Same output with equal cache count |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for row in sorted(data, key=lambda item: item["task"]):
+        both = (
+            f"{row['same_with_equal_cache']}/{row['same_cache']}"
+            if row["same_cache"]
+            else "—"
+        )
+        lines.append(
+            f"| {row['task']} | {row['profile']} | {row['n']} | {row['same_text']} | {row['same']} | {row['same_cache']} | {both} |"
+        )
+    return "\n".join(lines)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=("report", "run"))
@@ -292,10 +379,17 @@ def main():
     p.add_argument(
         "--previous", type=Path, help="compare with another complete results directory"
     )
+    p.add_argument(
+        "--agreement",
+        action="store_true",
+        help="compare corresponding replies and cache use with --previous",
+    )
     p.add_argument("--json", action="store_true", help="emit all measurements")
     for item in ("original", "checkpoint", "draft"):
         p.add_argument("--" + item, type=Path)
     args = p.parse_args()
+    if args.agreement and not args.previous:
+        p.error("--agreement needs --previous")
     if args.action == "run" and not all((args.original, args.checkpoint, args.draft)):
         p.error("run needs --original, --checkpoint and --draft")
     engine = fingerprint(args.candidate)
@@ -306,14 +400,15 @@ def main():
         tok = AutoTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
     if args.action == "run":
         run(args, engine, tok)
-    today = collect(args.directory, engine, tok)
-    previous = collect(args.previous, None, tok) if args.previous else None
+    left, right = ({}, {}) if args.agreement else (None, None)
+    today = collect(args.directory, engine, tok, archive=left)
+    previous = collect(args.previous, tok=tok, archive=right) if args.previous else None
+    paired = agreement(left, right) if args.agreement else None
     if args.json:
-        print(
-            json.dumps(
-                dict(current=today, previous=previous), indent=2, allow_nan=False
-            )
-        )
+        report = dict(current=today, previous=previous)
+        if paired:
+            report["agreement"] = paired
+        print(json.dumps(report, indent=2, allow_nan=False))
         return
     print("Current engine", engine)
     if previous:
@@ -321,6 +416,12 @@ def main():
         print("Control gain compares the unchanged original in the same two runs.")
     print()
     print(render(today, previous))
+    if paired:
+        print()
+        print(agreement_table(paired))
+        print(
+            "Same output requires equal visible text, reasoning, token count and finish reason."
+        )
     print(
         "\nHigher gains are better. Time gains divide the prior time by the current time."
     )
