@@ -2,6 +2,8 @@
 
 The [larger matching blocks](LOOKUP.md) reached 494 tokens/s in matching mode and 1,294 with the fast override on the same 18 cold edits. That report also covers two 16,800-token source files, prompts through 123,948 tokens and six more paired renames.
 
+The [next worker](CACHED.md) improved latency on cached replies and repeated edits. A short question using a saved prompt started in **0.46 s** instead of 8.86 s during a long read. With the same file and a new instruction, the second edit started in 85 ms in matching mode.
+
 ## Earlier worker build
 
 **One worker can serve both modes.** The 18 file rewrites that opted into fast checking ran at **1,217.74 tokens/s**. All 18 following requests omitted the override and reproduced the original code, prose and JSON responses, including their reasoning digests. A second, harder suite found two instruction-following mistakes shared by all builds.

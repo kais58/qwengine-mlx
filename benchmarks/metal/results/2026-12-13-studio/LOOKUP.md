@@ -22,7 +22,7 @@ Both modes send proposals through the target model. The matching mode tiles its 
 
 The [matching streams](lookup-matching.jsonl.gz) and [override streams](lookup-override.jsonl.gz) contain 49,754 cold-edit completion tokens each. The six real Python files reached 497.50 and 1,165.27 tokens/s in the respective modes. The 12 generated Python files reached 493.75 and 1,331.32. Every cold edit exceeded 10× decode in fast mode, with a minimum of **10.92×**. Matching had a minimum of 5.06×. The longest gap between consecutive content events was 285 ms with matching and 557 ms with fast verification.
 
-The shared-file test used two source files with six edits each. In this build the first two requests on each file establish the common boundary. The remaining eight requests reused 15,320 input tokens altogether. All 12 answers matched the original and the independent expected files. On the same worker as the 18 fast cold edits, all 18 subsequent code, prose and JSON answers matched the reference, including reasoning digests. Those requests omitted the override.
+The shared-file test used two source files with six edits each. In this build the first two requests on each file establish the common boundary. The remaining eight requests reused 15,320 input tokens altogether. The [next worker](CACHED.md#end-of-file-checkpoints) can reuse the file from the second request onward. All 12 answers matched the original and the independent expected files. On the same worker as the 18 fast cold edits, all 18 subsequent code, prose and JSON answers matched the reference, including reasoning digests. Those requests omitted the override.
 
 ## Harder edits
 
@@ -49,6 +49,8 @@ All three builds returned exactly the same 14 files. The [eight original tasks](
 The two large source requests rename one symbol throughout an actual C++ or CUDA file. Each uses a different input and starts without cached tokens. The four other requests edit a 128-row Python file after a synthetic shipping ledger. For each ledger, the second request **repeats exactly the same instruction** and reuses 36,898 or 123,947 prompt tokens. All six answers match both the reference and the independent file edits. Each entry is a single run per profile.
 
 On the largest cold input, fast verification cut the time after the first event to about 2.63 seconds. Waiting for the first event still took 74.61 seconds. This produced a 19.38× decode gain and a 1.78× gain in total time. Reusing the prompt cut total time from 50.788 to 2.887 seconds, a 17.59× gain. Peak live MLX allocations over the six requests were 46.66 GB on the original, 47.75 GB on matching and 49.15 GB on fast. These figures exclude the operating system and use decimal GB.
+
+**How far can faster generation alone go?** Hold the measured time to the first event fixed and let every remaining output token take zero time. The largest cold request still takes at least 74.605 seconds. Its original time was 137.771 seconds, so this idealization allows at most 1.85× end to end. For a 10× gain, the first event alone would have to arrive in under 13.78 seconds. On the 36,899-token cold request the analogous upper bound is 3.23×. Faster prompt processing or a cached prefix can change both bounds.
 
 The supported 64 GiB M4 Max can now verify greedy lookups through 131,072 tokens, counting the prompt plus the requested completion allowance. The earlier limit was 32,768. Replies under 256 tokens to prompts over 2,048 still use ordinary decoding.
 

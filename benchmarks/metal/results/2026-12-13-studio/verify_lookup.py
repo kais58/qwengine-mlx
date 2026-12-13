@@ -201,6 +201,161 @@ def edits(checkpoint):
                 )
 
 
+def fences(checkpoint):
+    tokenizer = None
+    if checkpoint:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+    for tag in ("matching", "override"):
+        old = streams([HERE / f"lookup-{tag}.jsonl.gz"], require_checked=True)
+        new = streams([HERE / f"fences-{tag}.jsonl.gz"], require_checked=True)
+        comparison = report(
+            {k: r for k, r in old.items() if k.startswith("revision/")}, new
+        )
+        assert len(new) == 12 and not comparison["changed"]
+        if checkpoint:
+            check_edits(new, checkpoint)
+        for key, r in new.items():
+            _, file, i = key.split("/")
+            prefix = {"backend": 1488, "download_model": 2332}[file]
+            assert cached(r) == (prefix if int(i) else 0)
+            assert cached(old[key]) == (prefix + 5 if int(i) >= 2 else 0)
+        for stage in ("0", "1", "2345"):
+            keys = [key for key in new if key[-1] in stage]
+            for label, data in (("old", old), ("new", new)):
+                print("file", tag, stage, label, metrics([data[key] for key in keys]))
+    previous = {}
+    for tag in ("before", "matching", "override"):
+        pairs = read("pairs-" + tag)
+        for (key, messages, limit, expected), r in zip(
+            long_edits.file_pairs(REPO), pairs, strict=True
+        ):
+            validate_stream(r)
+            assert key == r["case"] and limit == r["limit"]
+            assert r["expected_sha256"] == greedy.digest(expected)
+            assert r["actual_sha256"] == greedy.digest(r["text"].strip())
+            assert r["correct"] is (r["text"] == expected)
+            prefix = {"summarize": 2667, "suite": 4650, "recurrent": 16832}[
+                key.split("/")[1]
+            ]
+            assert cached(r) == (
+                prefix if tag != "before" and key.endswith("/1") else 0
+            )
+            if tokenizer:
+                prompt = tokenizer.apply_chat_template(
+                    messages,
+                    add_generation_prompt=True,
+                    enable_thinking=None,
+                    reasoning_effort="off",
+                    return_dict=False,
+                )
+                assert len(prompt) == r["usage"]["prompt_tokens"]
+                if cached(r):
+                    assert (
+                        tokenizer.decode(prompt[cached(r) - 2 : cached(r)]) == "```\n\n"
+                    )
+                assert len(tokenizer.encode(r["text"], add_special_tokens=False)) + (
+                    r["finish"] == "stop"
+                ) == count(r)
+            if tag == "before":
+                previous[key] = r
+            else:
+                base = previous[key]
+                assert base["usage"]["prompt_tokens"] == r["usage"]["prompt_tokens"]
+                assert (base["text"], count(base), base["finish"]) == (
+                    r["text"],
+                    count(r),
+                    r["finish"],
+                )
+            print(
+                tag,
+                key,
+                cached(r),
+                r["correct"],
+                round(ttft(r), 3),
+                round(r["end"] - r["start"], 3),
+                round(decode(r), 2),
+            )
+
+
+def turns():
+    for profile in ("serial", "mixed"):
+        before = {}
+        release = ("default", "opt") if profile == "mixed" else ("default",)
+        for mode in ("before", "after", *release):
+            data = read(f"turns-{profile}-{mode}")
+            items = {r["case"]: r for r in data}
+            assert len(items) == len(data) == (9 if profile == "serial" else 12)
+            for key, row in items.items():
+                validate_stream(row)
+                if key.endswith("/live"):
+                    assert count(row) == 192 and row["finish"] == "length"
+                else:
+                    assert row["hits"] == [True] * 3
+                    assert len(row["expected"]) == 3
+                    assert all(
+                        x.lower() in row["text"].lower() for x in row["expected"]
+                    )
+                if mode == "before":
+                    before[key] = row
+                else:
+                    ref = before[key]
+                    assert row["usage"] == ref["usage"]
+                    assert row["finish"] == ref["finish"]
+                    changed = (
+                        profile == "mixed"
+                        and mode != "default"
+                        and key
+                        in {
+                            "turn/0/live",
+                            "turn/1/live",
+                        }
+                    )
+                    assert (row["text"] != ref["text"]) == changed
+                    if changed:
+                        print("different text", key)
+            if mode == "after":
+                candidate = items
+            if mode in release:
+                comparison = (
+                    before if mode == "default" and profile == "mixed" else candidate
+                )
+                assert all(
+                    comparison[k]["text"] == row["text"] for k, row in items.items()
+                )
+            for i in range(3):
+                scan, reply, seed = [
+                    items[f"turn/{i}/" + k] for k in ("scan", "reply", "seed")
+                ]
+                assert not cached(seed) and not cached(scan)
+                assert seed["usage"]["prompt_tokens"] == 4097
+                assert scan["usage"]["prompt_tokens"] == 16385
+                assert seed["expected"] == reply["expected"]
+                assert scan["start"] < reply["start"] < scan["events"][0]
+                assert cached(reply) == 4096
+                tail = 0 if i == 1 else (513 if profile == "serial" else 192)
+                assert reply["usage"]["prompt_tokens"] == 4097 + tail
+                if profile == "mixed":
+                    live = items[f"turn/{i}/live"]
+                    assert (
+                        live["events"][0] <= scan["start"]
+                        and reply["start"] < live["end"]
+                    )
+            for part in ("reply", "scan", "live"):
+                selection = [r for k, r in items.items() if k.endswith("/" + part)]
+                if selection:
+                    print(
+                        profile,
+                        mode,
+                        part,
+                        "same",
+                        sum(r["text"] == before[r["case"]]["text"] for r in selection),
+                        [round(ttft(r), 3) for r in selection],
+                        metrics(selection),
+                    )
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Use Python without -O")
@@ -212,3 +367,5 @@ if __name__ == "__main__":
     for mode in ("matching", "override"):
         earlier(mode, args.check_edits)
     edits(args.check_edits)
+    turns()
+    fences(args.check_edits)
