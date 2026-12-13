@@ -124,6 +124,37 @@ class RecurrentPrefixTests(unittest.TestCase):
             if expected:
                 self.assertEqual((expected - max(cached, system or 0)) % 1024, 0)
 
+    def test_two_chunk_tail_for_short_replies_on_large_caches(self):
+        for entries, gib, limit, earlier in (
+            (32, 16, 96, True),
+            (16, 8, 128, True),
+            (8, 8, 96, False),
+            (16, 4, 96, False),
+            (32, 16, 129, False),
+        ):
+            store = LRUPromptCache(max_size=entries, max_bytes=gib * 1024**3)
+            store._trie = RecurrentPromptTrie()
+            worker = SimpleNamespace(
+                _cache_store=store,
+                _config=SimpleNamespace(decode_concurrency=1, prefill_step_size=1024),
+                _start_prefill=lambda gen: None,
+                _prefill_chunk=lambda gen, n: n,
+                _waiting=[],
+            )
+            learn_branches(worker, record=True)
+            for tail in (1745, 2140):
+                end = 20480 + tail - 1
+                gen = SimpleNamespace(
+                    request=Request(list(range(end + 1))),
+                    num_cached=0,
+                    max_tokens=limit,
+                )
+                worker._start_prefill(gen)
+                self.assertEqual(
+                    [p for p, _ in gen.request.checkpoints],
+                    ([20480] if earlier else []) + [21504, end],
+                )
+
     def test_recent_hit_keeps_the_same_cache_object_and_byte_charge(self):
         store = LRUPromptCache(max_size=4, max_bytes=1000)
         store._trie = RecurrentPromptTrie()

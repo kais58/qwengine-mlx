@@ -209,7 +209,18 @@ def learn_branches(worker, *, record=False, tokenizer=None):
             if position is None and store.max_size >= 8:
                 aligned = _long_prefix(generation.request, generation.num_cached, step)
                 if aligned is not None:
-                    generation.request = _with_checkpoint(generation.request, aligned)
+                    request = _with_checkpoint(generation.request, aligned)
+                    # A short answer after a long read can follow more than
+                    # one chunk of changing instructions (upstream 14e97a1).
+                    # Keep the preceding boundary too when there is space.
+                    if (
+                        getattr(generation, "max_tokens", 129) <= 128
+                        and store.max_size >= 16
+                        and store.max_bytes >= 8 * 1024**3
+                        and aligned - generation.num_cached >= 16 * step
+                    ):
+                        request = _with_checkpoint(request, aligned - step)
+                    generation.request = request
             elif position and (position - generation.num_cached) % step == 0:
                 # No replay needed. In particular, the very first chunk
                 # starts without any DeltaNet state to replay from.
