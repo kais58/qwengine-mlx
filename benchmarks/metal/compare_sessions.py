@@ -1,8 +1,10 @@
 """Audit cold and repeated archive requests across paired MLX worker restarts."""
 
 import argparse
+from fractions import Fraction
 import gzip
 import json
+import math
 from pathlib import Path
 import re
 from statistics import median
@@ -145,10 +147,15 @@ def check(
     return driver
 
 
+def totals(waves):
+    tokens = sum(r["tokens"] for wave in waves for r in wave["requests"])
+    elapsed = sum(max(r["elapsed_us"] for r in wave["requests"]) for wave in waves)
+    return tokens, elapsed
+
+
 def summarize(waves):
     rows = [r for wave in waves for r in wave["requests"]]
-    elapsed = sum(max(r["elapsed_us"] for r in wave["requests"]) for wave in waves)
-    tokens = sum(r["tokens"] for r in rows)
+    tokens, elapsed = totals(waves)
     answers = [r["answer_us"] for r in rows if r["answer_us"] is not None]
     gaps = [
         max(b - a for a, b in zip(r["events_us"], r["events_us"][1:])) for r in rows
@@ -172,20 +179,44 @@ def summarize(waves):
     )
 
 
+def sign_test(wins, losses):
+    """Upstream 30ead86. Two-sided fair-coin test over non-tied restart pairs."""
+    n = wins + losses
+    tail = sum(math.comb(n, k) for k in range(min(wins, losses) + 1))
+    return min(1.0, (2 * tail) / (1 << n))
+
+
 def paired(left, right, trials):
-    baseline, candidate = (summarize(block) for block in (left, right))
+    changes = [
+        sum(
+            x["cached"] != y["cached"]
+            for x, y in zip(a["requests"], b["requests"], strict=True)
+        )
+        for a, b in zip(left, right, strict=True)
+    ]
     gains = []
     for i in range(1, trials + 1):
+        # Keep exact counts until after classifying ties. A sampled reply
+        # that ends naturally may give the two builds different token totals.
         a, b = [
-            summarize([r for r in group if r["trial"] == i]) for group in (left, right)
+            Fraction(*totals([r for r in group if r["trial"] == i]))
+            for group in (left, right)
         ]
-        gains.append(b["aggregate_tps"] / a["aggregate_tps"])
+        gains.append(b / a)
+    wins = sum(g > 1 for g in gains)
+    losses = sum(g < 1 for g in gains)
     return dict(
-        baseline=baseline,
-        candidate=candidate,
-        ratios=gains,
-        median_ratio=median(gains),
-        wins=sum(g > 1 for g in gains),
+        baseline=summarize(left),
+        candidate=summarize(right),
+        cache_changes=sum(changes),
+        matched_waves=changes.count(0),
+        waves=len(changes),
+        ratios=list(map(float, gains)),
+        median_ratio=float(median(gains)),
+        wins=wins,
+        losses=losses,
+        ties=trials - wins - losses,
+        sign_test_p=sign_test(wins, losses),
     )
 
 
@@ -198,6 +229,7 @@ def compare(
     aligned=False,
     tokenizer=None,
     allow_sampled_stops=False,
+    allow_cache_change=False,
 ):
     a = check(
         left,
@@ -219,6 +251,10 @@ def compare(
     for u, v in zip(left, right, strict=True):
         for base, new in zip(u["requests"], v["requests"], strict=True):
             require(base["prompt"] == new["prompt"], "different prompt lengths")
+            require(
+                allow_cache_change or base["cached"] == new["cached"],
+                "different cache reuse for matched prompts",
+            )
             if u["temperature"] == 0:
                 greedy += 1
                 hits += all(
@@ -252,6 +288,11 @@ def main():
     p.add_argument("--require-aligned-hits", action="store_true")
     p.add_argument("--check-driver", action="store_true")
     p.add_argument(
+        "--allow-cache-change",
+        action="store_true",
+        help="compare cache policies end to end even when reused token counts differ",
+    )
+    p.add_argument(
         "--allow-sampled-stops",
         action="store_true",
         help="secondary analysis only, keep sampled replies which ended naturally and count actual tokens",
@@ -269,6 +310,7 @@ def main():
         args.trials,
         args.tokens,
         aligned=args.require_aligned_hits,
+        allow_cache_change=args.allow_cache_change,
         tokenizer=tok,
         allow_sampled_stops=args.allow_sampled_stops,
     )

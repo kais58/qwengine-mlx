@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
-from compare_sessions import compare, check  # noqa: E402
+from compare_sessions import compare, check, sign_test  # noqa: E402
 from session_suite import digest, prompts  # noqa: E402
 
 
@@ -69,7 +69,15 @@ class SessionTests(unittest.TestCase):
                 r.update(
                     answer_us=None, answer_chars=0, text_sha256=digest(""), cached=0
                 )
-        result = compare(before, after, 2, 672, aligned=True)
+        with self.assertRaisesRegex(ValueError, "cache reuse"):
+            compare(before, after, 2, 672, aligned=True)
+        result = compare(before, after, 2, 672, aligned=True, allow_cache_change=True)
+        self.assertEqual(result["all"]["cache_changes"], 102)
+        self.assertEqual(result["all"]["matched_waves"], 2)
+        self.assertEqual(result["cold"]["cache_changes"], 0)
+        self.assertEqual(result["followup"]["matched_waves"], 0)
+        self.assertEqual(result["all"]["ties"], 1)
+        self.assertEqual(result["all"]["sign_test_p"], 1.0)
         self.assertEqual(result["all"]["ratios"], [2, 1])
         self.assertEqual(result["all"]["wins"], 1)
         self.assertEqual(result["all"]["median_ratio"], 1.5)
@@ -79,6 +87,31 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result["cold"]["candidate"]["hits"], 0)
         self.assertEqual(result["followup"]["candidate"]["hits"], 102)
         self.assertEqual(result["followup"]["baseline"]["hits"], 0)
+
+    def test_match_each_prompt_even_when_both_are_cache_hits(self):
+        good = trial(1, 1)
+        shifted = deepcopy(good)
+        shifted[1]["requests"][0]["cached"] += 64
+        with self.assertRaisesRegex(ValueError, "cache reuse"):
+            compare(good, shifted, 1, 672)
+        pair = compare(good, shifted, 1, 672, allow_cache_change=True)["all"]
+        self.assertEqual(pair["cache_changes"], 1)
+        self.assertEqual(pair["matched_waves"], len(good) - 1)
+        self.assertEqual(pair["ties"], 1)
+
+    def test_exact_sign_test_counts_restarts_and_drops_ties(self):
+        self.assertEqual(sign_test(0, 0), 1)
+        self.assertEqual(sign_test(2, 2), 1)
+        self.assertEqual(sign_test(8, 0), 2 / 256)
+        self.assertEqual(sign_test(1, 7), 18 / 256)
+        before = sum((trial(i, 2) for i in range(1, 9)), [])
+        after = sum((trial(i, 1) for i in range(1, 9)), [])
+        result = compare(before, after, 8, 672)
+        for subset in ("all", "cold", "followup"):
+            pair = result[subset]
+            self.assertEqual((pair["wins"], pair["losses"], pair["ties"]), (8, 0, 0))
+            self.assertEqual(pair["sign_test_p"], 2 / 256)
+            self.assertEqual(pair["matched_waves"], pair["waves"])
 
     def test_release_replay_checks_only_identical_greedy_inputs(self):
         from contextlib import redirect_stdout
