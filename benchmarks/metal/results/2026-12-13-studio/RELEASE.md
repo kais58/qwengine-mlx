@@ -72,12 +72,30 @@ The [short trial](draft-widths-after.jsonl.gz) and its [control](draft-widths-be
 
 The [short blocks](release-small.jsonl.gz) and wide blocks matched ordinary single-token execution on 129,623,040 retained logits and 2,244 active cache arrays. The [prompt tests](release-prefill.jsonl.gz) matched the MLX expert implementation on another 904,629,760 logits and 816 arrays. These checks cover the tested inputs on the pinned software and hardware.
 
+## Forecasts and expert choices
+
+The [recorder](../../trace_decode.py) at [3a29b5a](https://github.com/kais58/qwengine-mlx/commit/3a29b5a) must preserve the type of the Metal expert layer. A generic wrapper would disable the matching verifier on this build. The [regression test](../../../../metal/tests/test_trace_decode.py) confirms the recorder follows both the original layer and its view for matching blocks.
+
+We collected the [six traces](release-routes.npz) again on the new build. The [audit](release-audit.json) reproduced all 2,304 choices under ordinary one-token scoring. Replacing the rejected suffixes with unrelated tokens also left all 2,304 choices intact. All 737,280 expert IDs in accepted rows agreed with the earlier run, including their order. The new table of [agreement lengths](../2026-12-12-studio/precision-agreement.npz) was byte-for-byte identical. The maximum usable lengths including actual accepted prefixes still agree at every position.
+
+Wider copies changed some of the work. The new trace used 1,169 target passes, scored 2,776 rows and discarded 472, compared with 1,171 passes, 2,717 rows and 413 discards before. Counting the actual rejected rows too, the [weight-read calculation](../2026-12-12-studio/LIMITS.md#count-weights-once-per-target-pass) gives 2,664,992,758,016 target bytes for this schedule. At 546 GB/s with no cache credit that allows at most 472.04 pooled tokens/s. Changing the schedule, cache allowance or predictor changes this result.
+
 ## Reproduction
+
+To repeat the route audit, use the [same draft and target](../2026-12-12-studio/EXPERIMENTS.md#how-to-read-the-numbers) and a new output directory. The script scores every generated position again and compares it with the chosen token. Run this on an idle worker.
+
+```bash
+out=$(mktemp -d)
+.venv/bin/python benchmarks/metal/trace_decode.py "$CHECKPOINT" \
+  --dflash-dir "$DFLASH" --match-greedy --audit --proposals "$out/agreement.npz" \
+  "$out/routes.npz" > "$out/trace.jsonl"
+```
 
 Run the [file tests](../../README.md#full-file-edits), [longer requests](../../README.md#larger-files-and-long-histories) and [kernel checks](../../README.md#matching-verification-across-long-copies). The [verifier](verify_lookup.py) works in a full clone containing `7fb00d9`. Its optional second pass uses the checkpoint tokenizer to recheck the file lengths.
 
 ```bash
 r=benchmarks/metal/results/2026-12-13-studio
+.venv/bin/python "$r/verify_routes.py"
 .venv/bin/python "$r/verify_lookup.py"
 .venv/bin/python "$r/verify_lookup.py" --check-edits "$CHECKPOINT"
 ```
