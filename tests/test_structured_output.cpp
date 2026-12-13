@@ -100,6 +100,9 @@ std::shared_ptr<const text::Tokenizer> make_synthetic_tokenizer() {
     add_merge(":", "\"");
     add_merge(",", "\"");
     add_merge(" ", "\"");
+    add_merge(" ", " ");
+    add_merge("  ", "  ");
+    add_merge("\r", "\n");
     add_merge("t", "r");
     add_merge("tr", "u");
     add_merge("tru", "e");
@@ -595,6 +598,31 @@ void test_22_schemas(const std::shared_ptr<const text::VocabIndex>& vocab) {
     }
 
     std::cout << "  22 complex schemas + differential oracle ok\n";
+}
+
+void test_whitespace_masks(const std::shared_ptr<const text::VocabIndex>& vocab) {
+    const auto schema = text::CompiledSchema::from_json_schema(R"({
+        "type":"object", "properties":{"k":{"type":"array","items":{"anyOf":[{"enum":[1,12]},{"type":"number"}]}}},
+        "required":["k"], "additionalProperties":false
+    })");
+    // Pure whitespace and mixed tokens (e.g. space + quote) share the same 32-byte gap limit.
+    const std::string gap = std::string(29, ' ') + "\r\n\t";
+    const auto json = gap + "{" + gap + "\"k\"" + gap + ":" + gap + "[" + gap +
+                      "1" + gap + "," + gap + "2" + gap + "]" + gap + "}";
+    require(accepts_json_text(vocab, schema, json, true, "whitespace"),
+            "all gaps must allow the full whitespace budget");
+    for (const auto& prefix : {std::string("{"), std::string(R"({"k":[1)")}) {
+        text::StructuredOutputMatcher m(vocab, schema, false);
+        for (auto id : vocab->tokenizer().encode(prefix)) {
+            require(m.advance_token(id), "whitespace prefix");
+        }
+        const auto space = vocab->tokenizer().encode(" ").front();
+        for (int used = 0; used <= 32; ++used) {
+            assert_mask_matches_bruteforce(m, *vocab, "whitespace used " + std::to_string(used));
+            require(m.is_token_allowed(space) == (used < 32), "wrong remaining whitespace");
+            if (used < 32) require(m.advance_token(space), "consume whitespace");
+        }
+    }
 }
 
 void test_thinking_and_fast_forward(const std::shared_ptr<const text::VocabIndex>& vocab) {
@@ -1211,6 +1239,7 @@ int main() {
     auto tok   = make_synthetic_tokenizer();
     auto vocab = text::VocabIndex::build(tok, tok->default_stop_token_ids());
     test_22_schemas(vocab);
+    test_whitespace_masks(vocab);
     test_thinking_and_fast_forward(vocab);
     test_http_request_validation();
     test_tool_call_parser_hardening();
