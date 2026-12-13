@@ -3,6 +3,7 @@ import unittest
 import mlx.core as mx
 from mlx import nn
 from mlx_lm.layers.recurrent import normalize_qk
+from mlx_lm.models.qwen4_exp.layers import MLP
 
 from qwengine_mlx.backend import (
     activate_mix,
@@ -10,7 +11,9 @@ from qwengine_mlx.backend import (
     project_mix,
     row_ids,
     select_experts,
+    shared_down,
     stream_mix,
+    supports_shared_down,
 )
 from qwengine_mlx.delta import _DeltaStep, delta_conv, delta_gate
 from qwengine_mlx.streams import inject_norm
@@ -146,6 +149,35 @@ class KernelTests(unittest.TestCase):
                 expected = stream_mix(up(x), normed, 4)
                 actual = project_mix(up, x, normed)
                 self.assertTrue(mx.array_equal(expected, actual).item())
+
+    @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
+    def test_shared_down_with_partial_last_tile(self):
+        mx.random.seed(134)
+        shared = MLP(2048, 512)
+        self.assertFalse(supports_shared_down(shared))
+        nn.quantize(shared, group_size=64, bits=4)
+        shared.set_dtype(mx.bfloat16)
+        self.assertTrue(supports_shared_down(shared))
+        for n in (129, 135, 143, 144, 384, 769, 1024):
+            with self.subTest(n=n):
+
+                def sample(*shape):
+                    return mx.random.normal((1, n, *shape)).astype(mx.bfloat16)
+
+                src = sample(512)
+                routed = sample(8, 2048)
+                weights = mx.softmax(mx.random.normal((1, n, 8)), axis=-1)
+                gate = sample(1)
+                down = shared.down_proj
+                expected = combine_experts(routed, weights, down(src), gate)
+                result = shared_down(down, src, routed, weights, gate)
+                self.assertTrue(
+                    mx.array_equal(
+                        expected.view(mx.uint16), result.view(mx.uint16)
+                    ).item()
+                )
+        shared.down_proj = nn.QuantizedLinear(512, 2048, bias=True, bits=4)
+        self.assertFalse(supports_shared_down(shared))
 
     def test_mixer_activations_and_shared_expert(self):
         mx.random.seed(76)

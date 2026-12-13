@@ -4,7 +4,7 @@ import mlx.core as mx
 from huggingface_hub import snapshot_download
 from mlx import nn
 from mlx_lm import load
-from mlx_lm.models.qwen4_exp.layers import SparseMoeBlock, _keep_last
+from mlx_lm.models.qwen4_exp.layers import MLP, SparseMoeBlock, _keep_last
 
 from .attention import MetalAttention
 from .delta import MetalDelta
@@ -100,6 +100,40 @@ def combine_experts(routed, weights, shared, gate):
     )[0]
 
 
+def supports_shared_down(expert):
+    """Qwen4's affine Q4 shared feed-forward layer, with no output bias."""
+    if type(expert) is not MLP:
+        return False
+    down = expert.down_proj
+    return (
+        type(down) is nn.QuantizedLinear
+        and down.bits == 4
+        and down.group_size == 64
+        and down.mode == "affine"
+        and getattr(down, "global_scale", None) is None
+        and "bias" not in down
+        and down.weight.shape == (2048, 64)
+        and down.weight.dtype == mx.uint32
+        and down.scales.shape == down.biases.shape == (2048, 8)
+        and down.scales.dtype == down.biases.dtype == mx.bfloat16
+    )
+
+
+def shared_down(down, hidden, routed, weights, gate):
+    """Project 512 shared channels and blend with the eight routed outputs."""
+    n = hidden.shape[1]
+    return kernel(
+        "shared_down", ("src", "w", "sc", "bi", "routed", "weights", "gate"), "out"
+    )(
+        inputs=[hidden, down.weight, down.scales, down.biases, routed, weights, gate],
+        template=[("T", hidden.dtype)],
+        grid=(8192, (n + 15) // 16, 1),
+        threadgroup=(128, 1, 1),
+        output_shapes=[(1, n, 2048)],
+        output_dtypes=[hidden.dtype],
+    )[0]
+
+
 class MetalExperts(SparseMoeBlock):
     """Select eight experts and blend their outputs with the shared expert."""
 
@@ -113,6 +147,9 @@ class MetalExperts(SparseMoeBlock):
         )
         self.shared_expert = block.shared_expert
         self.shared_expert_gate = block.shared_expert_gate
+        self.fuse_down = mx.device_info()[
+            "device_name"
+        ] == "Apple M4 Max" and supports_shared_down(self.shared_expert)
         self.train(block.training)
 
     def __call__(self, x):
@@ -130,11 +167,22 @@ class MetalExperts(SparseMoeBlock):
         logits = self.gate(x.astype(mx.float32))
         idx, scores = select_experts(logits)
         weights = mx.softmax(scores, axis=-1)
+        routed = self.switch_mlp(x, idx)
+        # MLX changes its reduction at 128 rows. Leave the smaller products,
+        # including every ordered verification block, on their original path.
+        if (
+            x.shape[1] > 128
+            and self.fuse_down
+            and not self.training
+            and type(self.shared_expert.down_proj) is nn.QuantizedLinear
+        ):
+            expert = self.shared_expert
+            hidden = nn.silu(expert.gate_proj(x)) * expert.up_proj(x)
+            return shared_down(
+                expert.down_proj, hidden, routed, weights, self.shared_expert_gate(x)
+            )
         return combine_experts(
-            self.switch_mlp(x, idx),
-            weights,
-            self.shared_expert(x),
-            self.shared_expert_gate(x),
+            routed, weights, self.shared_expert(x), self.shared_expert_gate(x)
         )
 
 
