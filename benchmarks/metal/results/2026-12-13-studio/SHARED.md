@@ -58,6 +58,20 @@ For each width from 2 to 128, the two methods produced identical BF16 bits on th
 
 The [42 measured pairs](shared-gate.jsonl.gz) gave the joint projection a 24.68% median throughput gain in isolation and 1.53% over the full model. It won every isolated pair and 29 full-model pairs. At width 8 the median paired gain is positive even though the separate medians favor the original kernel. The table keeps the paired and unpaired statistics distinct.
 
+## Does the faster projection improve HTTP generation?
+
+The [HTTP comparison](../../check_gate_streams.py) alternates which worker runs first in eight pairs. Both use the matching profile from [3498ace](https://github.com/kais58/qwengine-mlx/commit/3498ace61be4989335f51aea68bdfe7110862b0e) and disable prompt caching. One worker also uses the joint projection for matching blocks of 2–32 positions. The test confirmed this kernel ran during warm-up. Each worker then handled six 384-token requests for code, prose and JSON with reasoning off and high, followed by two full edits of Python files with 64 and 192 records. We rotated the order of the first six tasks.
+
+All [64 pairs of replies](shared-streams.jsonl.gz) agreed on the answer, reasoning digest, finish and token count. Each side returned 67,000 tokens including the first token of every reply. All 16 edits per profile matched the requested files. To time decode we removed the first token and the wait for first content from every stream. The whole-request columns include both.
+
+| Requests | Pooled decode tok/s, separate → joint | Decode gain | Faster pairs / 8 | Two-sided p | Total seconds, separate → joint | Wall gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| New text | 156.79 → 157.33 | +0.34% | 7 | 0.0703 | 121.869 → 121.483 | +0.32% |
+| File edits | 606.98 → 608.26 | +0.21% | 4 | 1.0000 | 107.229 → 107.087 | +0.13% |
+| Combined | 339.36 → 340.35 | +0.29% | 5 | 0.7266 | 229.098 → 228.569 | +0.23% |
+
+For each pair, compare the sum of decode times for the indicated requests. The [sign test](../../summarize.py) treats a pair of worker launches as one observation. The gains divide the total time on the existing worker by the total time with the joint projection, then subtract one. For the six new-text cases, the per-reply median actually fell from 157.00 to 156.87 tokens/s. Across all requests, the joint projection saved 0.53 seconds out of 229.10. The service keeps the existing input projection. The HTTP results give little evidence of a consistent benefit from the extra code.
+
 ## Repeat the checks
 
 Check the [output](verify_shared.py) and [input](verify_gate.py) data with standard Python. To make new measurements, use the [Studio environment](../2026-12-12-studio/) with the specified worker revision. The full verification test needs the M4 Max decode settings without external buffer overrides.
@@ -69,4 +83,14 @@ python3 -IS "$b/results/2026-12-13-studio/verify_gate.py"
 .venv/bin/python "$b/check_shared_gate.py" --model "$CHECKPOINT"
 .venv/bin/python "$b/check_shared.py" "$CHECKPOINT" --synthetic
 .venv/bin/python "$b/check_shared_decode.py" "$CHECKPOINT"
+```
+
+For the HTTP test, check the saved streams against the worker source with standard Python. Use a checkout containing the benchmark and its matching engine. To repeat one pair, provide the pinned checkpoint and draft directories. Run trials 1 through 8 with a new output file for each. Concatenate in trial order and compress with gzip for the same check.
+
+```bash
+r=benchmarks/metal/results/2026-12-13-studio
+python3 -IS benchmarks/metal/check_gate_streams.py --candidate metal \
+  --check "$r/shared-streams.jsonl.gz"
+.venv/bin/python benchmarks/metal/check_gate_streams.py --candidate metal \
+  --checkpoint "$CHECKPOINT" --draft "$DRAFT" --trial 1 --output pair-1.jsonl
 ```
