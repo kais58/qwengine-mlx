@@ -43,6 +43,19 @@ def supports_ordered(model):
     )
 
 
+def speculation_limit(model, lookup_width):
+    """Reserve larger copy blocks for the tested 64 GiB M4 Max profile."""
+    if lookup_width:
+        info = mx.device_info()
+        if (
+            info.get("device_name") == "Apple M4 Max"
+            and info.get("memory_size", 0) >= 64 * 1024**3
+            and supports_ordered(model)
+        ):
+            return 131072
+    return 32768
+
+
 class _RecordPLE:
     def __init__(self, ple):
         self.layer = copy(ple)

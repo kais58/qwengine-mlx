@@ -75,7 +75,7 @@ response = client.chat.completions.create(
 )
 ```
 
-Both proposal sources require GPU-resident embeddings and one active decoder. The CLI also requires `--greedy`. The server can sample and falls back to ordinary decoding for log probabilities, XTC, incompatible logits processors, requests below 32 output tokens, tool calls capped at 128 tokens or fewer, replies under 256 tokens to prompts over 2,048 tokens, and requests whose input plus output allowance exceeds 32,768 tokens. The normal 131,072-token context remains available. Neural proposals pause when too few agree with the target. On long greedy replies the decoder can try again with recent context.
+Both proposal sources require GPU-resident embeddings and one active decoder. The CLI also requires `--greedy`. The server can sample and falls back to ordinary decoding for log probabilities, XTC, incompatible logits processors, requests below 32 output tokens, tool calls capped at 128 tokens or fewer, and replies under 256 tokens to prompts over 2,048 tokens. With prompt lookup, the supported 4-bit model on an M4 Max with at least 64 GiB can verify greedy requests through the full 131,072-token window. Other configurations use the ordinary decoder above 32,768 tokens. Both limits count the input plus the requested output allowance. Neural proposals pause when too few agree with the target. On long greedy replies the decoder can try again with recent context.
 
 ## Mac Studio measurements
 

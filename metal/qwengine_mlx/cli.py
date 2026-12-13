@@ -114,11 +114,11 @@ def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
 
 
 def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, processors):
-    from .verify import supports_ordered
+    from .verify import speculation_limit, supports_ordered
 
     if (
         (drafter or args.prompt_lookup)
-        and len(tokens) + args.max_new <= 32768
+        and len(tokens) + args.max_new <= speculation_limit(model, args.prompt_lookup)
         and (not args.match_greedy or supports_ordered(model))
     ):
         yield from verified_stream(model, tokenizer, tokens, args, drafter, thinking)

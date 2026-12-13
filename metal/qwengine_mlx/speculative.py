@@ -9,7 +9,7 @@ import mlx.core as mx
 
 from .options import MATCH_LOOKUP_LIMIT
 from .reasoning import thinking_limit, thinking_processor
-from .verify import Verifier, supports_ordered
+from .verify import Verifier, speculation_limit, supports_ordered
 
 
 def _word(c):
@@ -594,6 +594,7 @@ class SpeculativeDecoding:
         self.limits = limits
         self.drafter = drafter
         self.lookup_width = lookup_width
+        self.context_limit = speculation_limit(model, lookup_width)
         self.draft_width = draft_width
         self.row = None
         self.dropped = None
@@ -614,6 +615,7 @@ class SpeculativeDecoding:
     def add(self, generation, *, sampler, logits_processors):
         request = generation.request
         params = request.params
+        limit = self.context_limit if params.temperature == 0 else 32768
         if (
             not getattr(params, "speculative", True)
             or (
@@ -631,7 +633,7 @@ class SpeculativeDecoding:
                 and generation.max_tokens <= 128
             )
             or (len(request.tokens) > 2048 and generation.max_tokens < 256)
-            or len(request.tokens) + generation.max_tokens > 32768
+            or len(request.tokens) + generation.max_tokens > limit
             or (not self.drafter and len(request.tokens) < 128)
         ):
             return self.base.add(

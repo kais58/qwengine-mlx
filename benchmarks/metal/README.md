@@ -69,6 +69,18 @@ Restart with an empty prompt cache between the last two commands to compare cold
 
 Add `--extra` to include six more files with two identifier changes each. The reference uses whole-word substitutions, including occurrences inside comments and strings. This is a stricter test than checking whether the code runs.
 
+## Larger files and long histories
+
+Run each command against a fresh matching worker. Use a full clone containing `7fb00d9` and the tokenizer from the model served by the worker.
+
+```bash
+b=benchmarks/metal
+.venv/bin/python "$b/long_edits.py" --tokenizer "$CHECKPOINT" --output long-matching.jsonl
+.venv/bin/python "$b/long_edits.py" --tokenizer "$CHECKPOINT" --fast --output long-fast.jsonl
+```
+
+The first two requests after warmup rename a symbol throughout a C++ or CUDA file and return about 16,800 tokens each. The next four edit a 128-row Python file after a generated shipping ledger. Each ledger request runs twice with the same instructions to measure reuse of the entire prompt. The earlier revision tests change the instructions between requests. Separate the time to ingest a new ledger from the time to return the edited file.
+
 ## Matching verification across long copies
 
 With the HTTP worker stopped, run the following against the pinned model.

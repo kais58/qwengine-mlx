@@ -151,10 +151,6 @@ class QwenEngine(Engine):
 
         decoding.add = add_with_budget
 
-        if drafter is not None:
-            from .draft import keep_draft_context
-
-            keep_draft_context(self._worker._cache_store, drafter)
         if drafter is not None or lookup_width:
             from .speculative import SpeculativeDecoding
 
@@ -167,3 +163,11 @@ class QwenEngine(Engine):
                 lookup_width,
                 draft_width,
             )
+            if drafter is not None:
+                from .draft import keep_draft_context
+
+                keep_draft_context(
+                    self._worker._cache_store,
+                    drafter,
+                    context_limit=self._worker._decoding.context_limit,
+                )

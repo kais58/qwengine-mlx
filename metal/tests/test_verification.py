@@ -3,7 +3,7 @@
 import unittest
 from copy import copy
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import mlx.core as mx
 from mlx_lm.models.cache import ArraysCache, CacheList, LRUPromptCache
@@ -162,6 +162,53 @@ class LookupTests(unittest.TestCase):
                 gen, sampler=sampler, logits_processors=processors
             )
             self.assertIsNone(queue.row)
+
+    def test_long_lookup_limit_depends_on_device_and_model(self):
+        from qwengine_mlx.verify import speculation_limit
+
+        for name, gib, lookup, ordered, expected in (
+            ("Apple M4 Max", 64, 768, True, 131072),
+            ("Apple M4 Max", 48, 768, True, 32768),
+            ("Apple M4 Max", 64, 0, True, 32768),
+            ("Apple M4 Max", 64, 128, False, 32768),
+            ("Apple M4", 64, 768, True, 32768),
+        ):
+            with (
+                self.subTest(name=name, gib=gib, lookup=lookup, ordered=ordered),
+                patch.object(
+                    mx,
+                    "device_info",
+                    return_value={"device_name": name, "memory_size": gib * 1024**3},
+                ),
+                patch("qwengine_mlx.verify.supports_ordered", return_value=ordered),
+            ):
+                self.assertEqual(speculation_limit(None, lookup), expected)
+
+    def test_long_lookups_still_delegate_sampling_and_short_replies(self):
+        for prompt, maximum, temp, eligible in (
+            (123948, 4352, 0, True),
+            (130816, 256, 0, True),
+            (130817, 256, 0, False),
+            (44000, 128, 0, False),
+            (44000, 512, 0.7, False),
+            (32000, 512, 0.7, True),
+        ):
+            base = Mock()
+            request = SimpleNamespace(
+                tokens=range(prompt), params=GenerationParams(temperature=temp)
+            )
+            generation = SimpleNamespace(
+                request=request, max_tokens=maximum, prompt_cache=object()
+            )
+            queue = SpeculativeDecoding(base, None, None, {}, object(), 768, 8)
+            queue.context_limit = 131072
+            with (
+                self.subTest(n=prompt, limit=maximum, temp=temp),
+                patch("qwengine_mlx.speculative.VerifiedRow") as row,
+            ):
+                queue.add(generation, sampler=object(), logits_processors=[])
+                self.assertEqual(row.called, eligible)
+                self.assertEqual(base.add.called, not eligible)
 
     def test_short_tool_request_stays_on_the_ordinary_queue(self):
         request = SimpleNamespace(

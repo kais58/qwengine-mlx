@@ -31,7 +31,7 @@ class _DraftPrefix(list):
         self.draft_tail = tail
 
 
-def keep_draft_context(store, drafter):
+def keep_draft_context(store, drafter, *, context_limit=32768):
     """Keep features with the exact prefill that produced them, under its LRU.
 
     MLX-LM deep-copies the list to restore a prefix. Never retain the old
@@ -46,7 +46,7 @@ def keep_draft_context(store, drafter):
     ):
         if isinstance(prompt_cache, _DraftPrefix):
             prompt_cache = list(prompt_cache)
-        if cache_type == "user" and 0 < len(tokens) <= 32768:
+        if cache_type == "user" and 0 < len(tokens) <= context_limit:
             if nbytes is None:
                 nbytes = sum(c.nbytes for c in prompt_cache)
             tail = drafter.snapshot(getattr(prompt_cache, "chunk_length", None))
