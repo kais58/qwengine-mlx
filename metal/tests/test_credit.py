@@ -8,7 +8,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks" / "metal"))
-from check_credit import Trace, median_fits, threshold  # noqa: E402
+from check_credit import Trace, median_fits  # noqa: E402
+from check_serial_limit import threshold  # noqa: E402
 
 
 class CreditTests(unittest.TestCase):

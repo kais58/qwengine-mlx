@@ -1,9 +1,11 @@
 """Compare the timing bounds with enumerations of all small partitions."""
 
 from fractions import Fraction
+import hashlib
 from pathlib import Path
 from random import Random
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks" / "metal"))
@@ -75,6 +77,48 @@ class BoundTests(unittest.TestCase):
                         if any(t <= budget for t in partitions([library] * n, full, k))
                     ]
                     self.assertEqual(burst, min(possible))
+
+    def test_minimum_discount_matches_every_integer_price_change(self):
+        rng = Random(827)
+        for _ in range(100):
+            n = rng.randint(1, 8)
+            costs = [rng.randint(1, 20) for _ in range(4)]
+            caps = [min(4, n - i) for i in range(n)]
+            budget = Fraction(rng.randint(0, 200), 3)
+            for amount in range(min(costs) + 1):
+                prices = [min(costs[i:]) - amount for i in range(len(costs))]
+                if min(partitions([prices] * n, caps, 0)) <= budget:
+                    break
+            self.assertEqual(serial.discount_threshold(costs, n, budget), amount)
+        for bad in (([], 1, 0), ([1], 0, 0), ([2], 1, -1), ([0], 1, 1)):
+            with self.assertRaises(ValueError):
+                serial.discount_threshold(*bad)
+
+    def test_which_files_were_measured(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "metal/qwengine_mlx"
+            driver = root / "benchmarks/metal"
+            for part in (engine, driver):
+                part.mkdir(parents=True)
+            (engine / "z.metal").write_bytes(b"A")
+            (engine / "b.py").write_bytes(b"B")
+            (engine / "a.txt").write_bytes(b"C")
+            (driver / "verify_wide.py").write_bytes(b"D")
+            (driver / "verify_schedule.py").write_bytes(b"E")
+            (driver / "traffic.py").write_bytes(b"F")
+            manifest = {
+                "engine_sha256": hashlib.sha256(b"b.pyBz.metalA").hexdigest(),
+                "driver_sha256": hashlib.sha256(b"DEF").hexdigest(),
+            }
+            serial.check_source(manifest, root)
+            (engine / "z.metal").write_bytes(b"a")
+            with self.assertRaisesRegex(ValueError, "inference"):
+                serial.check_source(manifest, root)
+            (engine / "z.metal").write_bytes(b"A")
+            (driver / "traffic.py").write_bytes(b"f")
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                serial.check_source(manifest, root)
 
     def test_corrupt_edges_and_prefix(self):
         for bad in (0, -1, False, 0.6):

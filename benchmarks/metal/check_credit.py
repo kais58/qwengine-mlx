@@ -13,23 +13,9 @@ from statistics import median
 import numpy as np
 
 import check_bound
-from check_serial_limit import control
+from check_serial_limit import control, threshold
 import traffic
 from verify_wide import CASES, N, REFERENCE
-
-
-def threshold(high, allowed):
-    """First feasible nonnegative integer for a monotone predicate."""
-    if high < 0 or not allowed(high):
-        raise ValueError("no feasible endpoint")
-    low = -1
-    while high - low > 1:
-        i = (low + high) // 2
-        if allowed(i):
-            high = i
-        else:
-            low = i
-    return high
 
 
 def median_fits(sizes, target, tokens, bandwidth):

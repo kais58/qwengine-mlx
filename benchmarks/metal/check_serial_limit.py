@@ -8,6 +8,7 @@ Time and rate comparisons use integers or exact rationals.
 import argparse
 from fractions import Fraction
 import gzip
+import hashlib
 import json
 from math import ceil
 from pathlib import Path
@@ -17,6 +18,39 @@ from compare_speed import count, group, read
 import verify_wide as study
 
 DIRECTORY = Path(__file__).resolve().parent / "results/2026-12-13-studio"
+
+
+def check_source(manifest, root):
+    """Compare the instrumented verifier and sweep driver to a local source tree."""
+    engine = root / "metal/qwengine_mlx"
+    bench = root / "benchmarks/metal"
+    h = hashlib.sha256()
+    for file in sorted(engine.iterdir()):
+        if file.suffix in {".py", ".metal"}:
+            h.update(file.name.encode())
+            h.update(file.read_bytes())
+    if h.hexdigest() != manifest["engine_sha256"]:
+        raise ValueError("inference sources differ from the measured build")
+    driver = hashlib.sha256()
+    for name in ("verify_wide.py", "verify_schedule.py", "traffic.py"):
+        driver.update((bench / name).read_bytes())
+    if driver.hexdigest() != manifest["driver_sha256"]:
+        raise ValueError("measurement sources differ from the recorded driver")
+    return h.hexdigest(), driver.hexdigest()
+
+
+def threshold(high, allowed):
+    """First feasible nonnegative integer for a monotone predicate."""
+    if high < 0 or not allowed(high):
+        raise ValueError("no feasible endpoint")
+    low = -1
+    while high - low > 1:
+        i = (low + high) // 2
+        if allowed(i):
+            high = i
+        else:
+            low = i
+    return high
 
 
 def fastest(costs):
@@ -70,6 +104,22 @@ def lengths(library, n):
     return dp
 
 
+def discount_threshold(library, remaining, budget):
+    """Whole nanoseconds to subtract per block to fit a fixed streaming budget."""
+    prices = free_truncation(library)
+    if remaining <= 0 or not prices or min(prices) < 1 or budget < 0:
+        raise ValueError("invalid discount problem")
+
+    def fits(discount):
+        # Every width can emit just one token, so zero is attainable
+        # when at least one block becomes free.
+        if discount >= prices[0]:
+            return True
+        return lengths([t - discount for t in prices], remaining)[-1] <= budget
+
+    return threshold(prices[0], fits)
+
+
 def first_feasible(dp, target):
     """Smallest first burst that leaves a reachable 10x streaming time.
 
@@ -99,8 +149,13 @@ def control():
     return median(speeds)
 
 
-def bound(table):
+def bound(table, source=None):
     data = json.loads(gzip.decompress(table.read_bytes()))
+    if source:
+        print(
+            "verified engine and measurement source",
+            *check_source(data["manifest"], source),
+        )
     cases = data["cases"]
     study.check(cases)
     n, maximum = study.N, study.WIDTH
@@ -177,6 +232,11 @@ def bound(table):
         "per-block discount necessary with a free maximum prefix",
         f"{float(margin / 10**6):.4f} ms at width {bottleneck}",
     )
+    budget = per_token * (n - maximum)
+    exact = discount_threshold(library, n - maximum, budget)
+    if exact < margin:
+        raise ValueError("discount bypasses the per-position lower bound")
+    print("minimum integer discount per block with free maximum prefix", exact, "ns")
     return peak
 
 
@@ -185,4 +245,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "table", nargs="?", type=Path, default=DIRECTORY / "wide-steps.json.gz"
     )
-    bound(parser.parse_args().table)
+    parser.add_argument(
+        "--source",
+        type=Path,
+        metavar="REPO",
+        help="compare the engine and measurement code to the original checkout",
+    )
+    args = parser.parse_args()
+    bound(args.table, args.source)
