@@ -52,6 +52,19 @@ python3 benchmarks/metal/summarize.py serial.jsonl contexts.jsonl reasoning.json
 
 Output files must be new. Each completed request is appended immediately, including failed requests. The summary also reads gzip-compressed JSONL. The raw rows record completion counts, server cache usage, finish reasons, synthetic final answers, HTTP errors, and monotonic arrival times for nonempty streaming events. Reasoning text is discarded.
 
+## Full-file edits
+
+With the [combined profile](../../README.md#faster-generation-on-a-64-gb-m4-max) and `--match-greedy`, run the first command on a fresh server. It selects fast verification on each of the 18 cold edits. The next 18 code, prose and JSON requests omit the override. This checks the scope of the option on a single worker.
+
+```bash
+b=benchmarks/metal
+.venv/bin/python "$b/edit_variants.py" --override-check --output overrides.jsonl
+.venv/bin/python "$b/edit_variants.py" --output changes-matching.jsonl
+.venv/bin/python "$b/edit_variants.py" --fast --output changes-fast.jsonl
+```
+
+Restart with an empty prompt cache between the last two commands to compare cold requests. Both use the same eight tasks, including a function move, comment removal and changes in several places. The expected results come from applying literal substitutions to `7fb00d9` in a full clone. The client records incorrect files too. Report both agreement with the original model and correctness against the expected files.
+
 ## Greedy comparisons
 
 On an idle M4 Max, set `DFLASH` to the local draft directory. The worker
@@ -73,6 +86,8 @@ b=benchmarks/metal
 The comparison checks full text, prompt and output lengths, termination,
 zero cache hits and draft and lookup accounting. The output includes model
 answers. Only publish synthetic runs.
+
+The default `--draft-head full` scores all 248,320 tokens. To isolate the effect of including prompt tokens on a small draft head, repeat the second command with `--draft-head short` or `--draft-head supplemented`, giving each run a different output path. Both start with the first 49,120 token IDs and 32 reserved IDs. The second includes up to 512 additional IDs from this prompt. This experiment uses token ID order. The parent project uses its own frequency shortlist. The target continues to score the entire vocabulary in every case.
 
 ## Metrics and checks
 

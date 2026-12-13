@@ -6,10 +6,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks" / "metal"))
 from compare_speed import read, report  # noqa: E402
 from suite import Run  # noqa: E402
+from edit_variants import OverrideCheck  # noqa: E402
 
 
 def sample():
@@ -60,6 +62,23 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(len({c[0] for c in calls}), len(calls))
         self.assertEqual(len({c[1] for c in calls}), len(calls))
         self.assertTrue(all(c[2:] == (128, marker) for c in calls))
+
+    def test_edit_override_never_spills_into_the_next_workload(self):
+        # No git history required for the unit suite.
+        source = [("example", [], "expected")]
+        run = OverrideCheck.__new__(OverrideCheck)
+        with (
+            patch("edit_suite.source_cases", return_value=source),
+            patch.object(Run, "chat", autospec=True) as chat,
+        ):
+            run.exercise(Path("."))
+        calls = [(call.args[1], call.kwargs) for call in chat.call_args_list]
+        self.assertEqual(len(calls), 2 + 12 + 18 + 4)
+        for case, options in calls:
+            if case.startswith("decode/"):
+                self.assertNotIn("match_greedy", options)
+            else:
+                self.assertIs(options["match_greedy"], False)
 
     def test_includes_stream_termination(self):
         a = self.load(sample())

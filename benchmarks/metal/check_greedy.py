@@ -128,7 +128,14 @@ def compare(reference, rows, trial, *, legacy=False):
 
 
 async def collect(
-    checkpoint, draft, trial, lookup=0, *, match_greedy=False, legacy=False
+    checkpoint,
+    draft,
+    trial,
+    lookup=0,
+    *,
+    match_greedy=False,
+    legacy=False,
+    draft_head="full",
 ):
     import mlx.core as mx
     from mlx_lm.server_v2.chat.rendering import from_messages
@@ -141,6 +148,17 @@ async def collect(
 
     model, tokenizer, ctx = load_engine(checkpoint, "gpu")
     mx.set_cache_limit(1024**3)
+
+    class Unsupplemented(Drafter):
+        def supplement(self, tokens):
+            return None
+
+    # These controls use the local token-ID shortlist, not a TP2 frequency
+    # map. The full target and its normalization are identical in all runs.
+    drafter = None
+    if draft:
+        kind = Unsupplemented if draft_head == "short" else Drafter
+        drafter = kind(model, draft, vocab=248320 if draft_head == "full" else 49152)
     engine = QwenEngine(
         model,
         tokenizer,
@@ -153,7 +171,7 @@ async def collect(
             prompt_cache_bytes=0,
         ),
         gpu_ple=True,
-        drafter=Drafter(model, draft) if draft else None,
+        drafter=drafter,
         lookup_width=lookup,
     )
 
@@ -259,6 +277,12 @@ if __name__ == "__main__":
     p.add_argument("--prompt-lookup", type=int, default=0)
     p.add_argument("--match-greedy", action="store_true")
     p.add_argument(
+        "--draft-head",
+        choices=("full", "short", "supplemented"),
+        default="full",
+        help="Use the full head or a 49,152-token shortlist without or with prompt tokens",
+    )
+    p.add_argument(
         "--legacy-nine",
         action="store_true",
         help="Reproduce the nine assignments and trial numbering at 6ad31f5",
@@ -268,6 +292,8 @@ if __name__ == "__main__":
     prompts(args.trial, legacy=args.legacy_nine)
     if args.reference and not args.dflash_dir:
         p.error("--reference requires --dflash-dir")
+    if args.draft_head != "full" and not args.dflash_dir:
+        p.error("--draft-head requires --dflash-dir")
     if args.match_greedy and not args.dflash_dir:
         p.error("--match-greedy requires --dflash-dir")
     if args.prompt_lookup and (
@@ -284,6 +310,7 @@ if __name__ == "__main__":
             args.trial,
             args.prompt_lookup,
             match_greedy=args.match_greedy,
+            draft_head=args.draft_head,
             legacy=args.legacy_nine,
         )
     )
