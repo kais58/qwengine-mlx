@@ -60,6 +60,28 @@ Output files must be new. Each completed request is appended immediately, includ
 
 See the [13 December results](results/2026-12-13-studio/) for per-file checks, prompt vocabulary trials, raw responses and a verifier.
 
+## Code generation with 1–32 simultaneous clients
+
+The [code driver](code_waves.py) uses [upstream's concurrency workload](https://github.com/totally-tim/qwengine-dual-sparks/commit/c679a4366c6e328cc50443593e3d29954a6c4a72) with the MLX streaming client. It sends one wave at each of 1, 2, 3, 4, 8, 16, 24 and 32 clients. The first wave asks for project 1, the second for projects 1 and 2, and so on. Every request uses temperature zero, reasoning off and a 384-token limit. The worker and its cache persist between waves. There is no warm-up.
+
+Each trial starts three workers in succession. The original and updated batched profiles allow 32 decoders with 256-token prefill steps. The matching profile takes the same submissions with one active decoder and 1,024-token steps. It can use speculation. Each has 32 cache entries under a 16 GiB budget. The [checker](compare_code_waves.py) compares all six orders, arrival times, cache counts and answer hashes. Each wave counts from barrier release through the last stream termination, including time in the queue. It also reports decode rates ending at the last text event for comparison with the upstream client.
+
+Use a fresh output directory on an idle Studio. Set `CHECKPOINT` and `DRAFT` to the local model and draft directories. The original checkout only supplies the earlier engine. Keep the client and Python environment fixed.
+
+```sh
+b=benchmarks/metal
+out=$(mktemp -d)
+git archive 06a7e62 metal/qwengine_mlx | tar -x -C "$out"
+for i in 1 2 3 4 5 6; do
+  .venv/bin/python "$b/code_waves.py" --original "$out/metal" --candidate metal \
+    --checkpoint "$CHECKPOINT" --draft "$DRAFT" --trial "$i" \
+    --output "$out/trial-$i.json" || break
+done
+python3 -IS "$b/compare_code_waves.py" --candidate metal --table "$out"/trial-*.json
+```
+
+Removing `--table` shows the timing details. With the benchmark environment, add `--tokenizer "$CHECKPOINT"` to retokenize every prompt. Equality is a comparison to the original batch at the same client count. An exact match can still be incomplete Python. A new batch composition or a different prompt checkpoint can also change greedy decisions.
+
 ## Full-file edits
 
 With the [combined profile](../../README.md#faster-generation-on-a-64-gb-m4-max) and `--match-greedy`, run the first command on a fresh server. It selects fast verification on each of the 18 cold edits. The next 18 code, prose and JSON requests omit the override. This checks the scope of the option on a single worker.
