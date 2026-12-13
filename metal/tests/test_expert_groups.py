@@ -123,6 +123,20 @@ class ExpertTests(unittest.TestCase):
                 actual = fused(*inputs)
                 self.assertTrue(mx.array_equal(actual, expected).item())
 
+    def test_shared_experts_with_every_tail_from_one_to_sixteen(self):
+        # Seven experts appear on every row. Each of the other experts
+        # sees exactly one final tile, including both sides of the split.
+        mx.random.seed(123)
+        layer = SwitchGLU(2048, 512, 32)
+        nn.quantize(layer, group_size=64, bits=4)
+        layer.set_dtype(mx.bfloat16)
+        layer.eval()
+        ids = [[*range(7), 6 + count] for count in range(1, 17) for _ in range(count)]
+        x = mx.random.normal((1, len(ids), 2048)).astype(mx.bfloat16)
+        ids = mx.array([ids], mx.uint32)
+        actual = MetalSwitch(layer)(x, ids)
+        self.assertTrue(mx.array_equal(actual, layer(x, ids)).item())
+
     def test_ordered_projection_keeps_single_row_reductions_at_128(self):
         mx.random.seed(818)
         layer = SwitchGLU(2048, 512, 32)

@@ -11,6 +11,7 @@ from .kernels import kernel
 from .options import MATCH_LOOKUP_LIMIT
 
 GROUP = 4
+EXPERT_ROWS = 16
 
 
 @cache
@@ -121,7 +122,7 @@ def expert_tiles(indices, experts, rows):
 
 def grouped(layer, x, indices):
     """Score sorted expert tiles without expanding and copying the input."""
-    rows = 8 if x.shape[1] <= 384 else 16
+    rows = EXPERT_ROWS
     order, tiles = expert_tiles(indices, layer.gate_proj.weight.shape[0], rows)
 
     def run(linear, src, up=None):
