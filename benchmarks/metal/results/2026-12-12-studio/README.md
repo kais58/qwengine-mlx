@@ -34,6 +34,8 @@ The [performance limits and certificates](LIMITS.md) explain exactly what the da
 
 This checkpoint includes upstream work through [1aa5bbd](https://github.com/totally-tim/qwengine-dual-sparks/commit/1aa5bbd). Experiments with [3f582f4](https://github.com/totally-tim/qwengine-dual-sparks/commit/3f582f4), which skips masked vocabulary tiles, are separate from these timings.
 
+The [13 December follow-up](../2026-12-13-studio/) tests both modes on one worker, longer blocks of supplied input, multi-part edits and the added multilingual tasks from [ab5085e](https://github.com/totally-tim/qwengine-dual-sparks/commit/ab5085e).
+
 ## Mac Studio service
 
 The [live comparison](EXPERIMENTS.md#check-through-the-usual-service) used [f10798b](https://github.com/kais58/qwengine-mlx/commit/f10798b) and matching greedy answers by default. Send `"temperature":0,"match_greedy":false` in one request to enable long copies for that request. The 3,045-token update took **35.60 s before**, **12.46 s with matching** and **4.17 s with the override**. The following two requests both returned to the original greedy answers.

@@ -52,6 +52,8 @@ python3 benchmarks/metal/summarize.py serial.jsonl contexts.jsonl reasoning.json
 
 Output files must be new. Each completed request is appended immediately, including failed requests. The summary also reads gzip-compressed JSONL. The raw rows record completion counts, server cache usage, finish reasons, synthetic final answers, HTTP errors, and monotonic arrival times for nonempty streaming events. Reasoning text is discarded.
 
+See the [13 December results](results/2026-12-13-studio/) for per-file checks, prompt vocabulary trials, raw responses and a verifier.
+
 ## Full-file edits
 
 With the [combined profile](../../README.md#faster-generation-on-a-64-gb-m4-max) and `--match-greedy`, run the first command on a fresh server. It selects fast verification on each of the 18 cold edits. The next 18 code, prose and JSON requests omit the override. This checks the scope of the option on a single worker.
