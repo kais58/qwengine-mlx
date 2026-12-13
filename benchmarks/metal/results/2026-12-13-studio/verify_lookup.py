@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from verify import HERE, greedy, prefill, read, summarize
 
-from check_blocks import WIDE, WIDTHS
+from check_blocks import DRAFT_WIDTHS, WIDE, WIDTHS
 from compare_speed import (
     check_edits,
     count,
@@ -53,8 +53,19 @@ def blocks(series="lookup"):
         print(width, round(r["rows_s"], 2), "supplied rows/s")
 
 
-def generation():
-    baseline, measured = read("multilingual-ordinary"), read("lookup-prompts")
+def draft_widths():
+    for label in ("before", "after"):
+        times = read("draft-widths-" + label)
+        for width, r in zip(DRAFT_WIDTHS, times, strict=True):
+            assert (r["offset"], r["width"], r["positions"]) == (3411, width, 840)
+            assert r["identical_state_arrays"] == 102
+            assert len(r["ns"]) == 3 and all(type(t) is int and t > 0 for t in r["ns"])
+            assert r["rows_s"] == 840e9 / median(r["ns"])
+            print("draft width", label, width, round(r["rows_s"], 2), "supplied rows/s")
+
+
+def generation(series):
+    baseline, measured = read("multilingual-ordinary"), read(series + "-prompts")
     for trial in (1, 2):
         a, b = [
             [r for r in rows if r["trial"] == trial] for rows in (baseline, measured)
@@ -77,7 +88,9 @@ def earlier(tag, checkpoint, series="lookup"):
         if series == "packed":
             groups.remove("revision")
     paired = {k: r for k, r in before.items() if group(k) in groups}
-    expected = dict(lookup=48, packed=36)[series] if tag == "override" else 30
+    expected = (
+        dict(lookup=48, packed=36, release=48)[series] if tag == "override" else 30
+    )
     assert len(paired) == expected
     if checkpoint:
         check_edits(paired, checkpoint)
@@ -146,9 +159,11 @@ def edits(checkpoint):
         ("before", 12),
         ("matching", 50),
         ("override", 68),
-        ("packed", 50),
+        ("packed-matching", 50),
+        ("release-matching", 50),
+        ("release-override", 68),
     ):
-        rows = read("packed-matching" if tag == "packed" else "lookup-" + tag)
+        rows = read(tag if "-" in tag else "lookup-" + tag)
         assert len(rows) == expected_count
         if tag == "before":
             rows = read("changes-before") + rows
@@ -215,10 +230,15 @@ def fences(checkpoint):
         from transformers import AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
-    for tag in ("matching", "override", "packed"):
-        variant = "matching" if tag == "packed" else tag
+    for name in (
+        "fences-matching",
+        "fences-override",
+        "packed-matching",
+        "release-matching",
+        "release-override",
+    ):
+        variant = name.split("-")[-1]
         old = streams([HERE / f"lookup-{variant}.jsonl.gz"], require_checked=True)
-        name = "packed-matching" if tag == "packed" else "fences-" + tag
         updated = streams([HERE / f"{name}.jsonl.gz"], require_checked=True)
         new = {k: r for k, r in updated.items() if k.startswith("revision/")}
         comparison = report(
@@ -235,10 +255,17 @@ def fences(checkpoint):
         for stage in ("0", "1", "2345"):
             keys = [key for key in new if key[-1] in stage]
             for label, data in (("old", old), ("new", new)):
-                print("file", tag, stage, label, metrics([data[key] for key in keys]))
+                print("file", name, stage, label, metrics([data[key] for key in keys]))
     previous = {}
-    for tag in ("before", "matching", "override", "packed"):
-        pairs = read("packed-pairs" if tag == "packed" else "pairs-" + tag)
+    for tag in (
+        "pairs-before",
+        "pairs-matching",
+        "pairs-override",
+        "packed-pairs",
+        "release-pairs-matching",
+        "release-pairs-override",
+    ):
+        pairs = read(tag)
         for (key, messages, limit, expected), r in zip(
             long_edits.file_pairs(REPO), pairs, strict=True
         ):
@@ -251,7 +278,7 @@ def fences(checkpoint):
                 key.split("/")[1]
             ]
             assert cached(r) == (
-                prefix if tag != "before" and key.endswith("/1") else 0
+                prefix if tag != "pairs-before" and key.endswith("/1") else 0
             )
             if tokenizer:
                 prompt = tokenizer.apply_chat_template(
@@ -269,7 +296,7 @@ def fences(checkpoint):
                 assert len(tokenizer.encode(r["text"], add_special_tokens=False)) + (
                     r["finish"] == "stop"
                 ) == count(r)
-            if tag == "before":
+            if tag == "pairs-before":
                 previous[key] = r
             else:
                 base = previous[key]
@@ -382,8 +409,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-edits", type=Path, metavar="CHECKPOINT")
     args = parser.parse_args()
-    generation()
-    for series in ("lookup", "packed"):
+    draft_widths()
+    for series in ("lookup", "release"):
+        generation(series)
+    for series in ("lookup", "packed", "release"):
         print("verification series", series)
         blocks(series)
         for mode in ("matching", "override"):
