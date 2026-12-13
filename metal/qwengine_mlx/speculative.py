@@ -19,6 +19,29 @@ def _word(c):
     return c.isalnum() or c == "_"
 
 
+def _source_parts(text):
+    """Recognize a single fenced or line-delimited source in an instruction."""
+    parts = text.split("```", 3)
+    if len(parts) == 3:
+        return parts
+    if len(parts) != 1:
+        return None
+    # Plain-text file tasks can use XML-style markers (upstream 1ae2a23).
+    # Find a single opener, then a literal closer. Avoid backtracking over
+    # the entire file when an input contains many tag-like lines.
+    opening = re.search(r"(?m)^<([A-Za-z_][\w.:-]{0,63})>\r?\n", text)
+    if not opening:
+        return None
+    source, end, after = text[opening.end() :].partition(f"</{opening[1]}>")
+    if (
+        not end
+        or not source.endswith("\n")
+        or text.find(f"<{opening[1]}>", opening.end()) != -1
+    ):
+        return None
+    return text[: opening.start()], source, after
+
+
 class Lookup:
     """Continue matching runs from this request's prompt only.
 
@@ -96,8 +119,8 @@ class Lookup:
         """
         if self.tokenizer is None or len(self.prompt) < 128:
             return
-        pieces = self.tokenizer.decode(self.prompt).split("```")
-        if len(pieces) != 3:
+        pieces = _source_parts(self.tokenizer.decode(self.prompt))
+        if pieces is None:
             return
         before, source, after = pieces
         instruction = before + "\n" + after
@@ -113,18 +136,20 @@ class Lookup:
             rf"\s+(?:to|with|as)\s+{name}\b",
             instruction,
         )
+        # Count only plausible changes. An unrelated phrase such as
+        # "contents as plain text" must not consume a replacement slot.
+        hints = [
+            (old, new)
+            for old, new in hints
+            if any(c.isupper() or c == "_" for c in old + new)
+            and not keyword.iskeyword(old)
+            and not keyword.iskeyword(new)
+        ]
         if len(hints) > 4:
             return
         for old, new in hints:
-            if (
-                not any(c.isupper() or c == "_" for c in old + new)
-                or keyword.iskeyword(old)
-                or keyword.iskeyword(new)
-                or new in source
-                or not re.search(r"\b" + old + r"\b", source)
-            ):
-                continue
-            self._spellings(pos, old, new)
+            if new not in source and re.search(r"\b" + old + r"\b", source):
+                self._spellings(pos, old, new)
 
     def _remember(self, pos, old, new):
         p = self.prompt
@@ -216,6 +241,21 @@ class Lookup:
             terms = {tuple(p[i : i + 2]) for i in positions}
             if len(terms) > 1:
                 return ()
+        # A short task number can match the first digit of a longer
+        # value throughout the file. Only treat whole numbers as hints.
+        if self.tokenizer is not None:
+            whole = []
+            for i in positions:
+                phrase = self.tokenizer.decode(p[i : i + high])
+                if phrase.strip().isdecimal():
+                    left = self.tokenizer.decode(p[i - 1 : i])
+                    right = self.tokenizer.decode(p[i + high : i + high + 1])
+                    if (left[-1:].isdecimal() and phrase[:1].isdecimal()) or (
+                        right[:1].isdecimal() and phrase[-1:].isdecimal()
+                    ):
+                        continue
+                whole.append(i)
+            positions = whole
         return tuple(i + high + 12 for i in positions)
 
     def _match(self, tokens, wanted):

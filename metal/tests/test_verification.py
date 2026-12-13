@@ -20,6 +20,7 @@ from qwengine_mlx.speculative import (
     Lookup,
     _filtered_sampler,
     _singletons,
+    _source_parts,
     VerifiedRow,
     SpeculativeDecoding,
     accepted_count,
@@ -294,6 +295,49 @@ class LookupTests(unittest.TestCase):
             prompt_ids(list(range(52000, 53000)), 49152), list(range(52488, 53000))
         )
         self.assertEqual(prompt_ids([54001, 54901], 248320), [])
+
+    def test_four_unquoted_edits_inside_a_tagged_file(self):
+        tokenizer = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        source = (
+            "registry = [\n"
+            + "".join(f"    'old_{name}',\n" for name in ("a", "b", "c", "d"))
+            + "]"
+        )
+        edits = ", ".join(f"replace old_{k} with new_{k}" for k in "abcd")
+        for marker in ("module", "file", "input-data", "source"):
+            message = (
+                f"Please {edits}. Return contents as plain text.\n"
+                f"<{marker}>\n{source}\n</{marker}>"
+            )
+            offset = message.index("registry")
+            lookup = Lookup(tokenizer.encode(message), 768, tokenizer)
+            lookup._edit_hints(offset)
+            self.assertEqual(len(lookup.edits), 4)
+            guessed = lookup._copy(offset, offset + len(source), 768)
+            self.assertEqual(tokenizer.decode(guessed), source.replace("old_", "new_"))
+
+    def test_tagged_file_needs_a_complete_unambiguous_boundary(self):
+        for text in (
+            "<file>\na\n</text>",
+            "<file>\na",
+            "<file>a</file>",
+            "<file>\nx\n</file>\n<file>\ny\n</file>",
+            "<file>\nx\n<file>\ny\n</file>\n</file>",
+        ):
+            self.assertIsNone(_source_parts(text))
+        self.assertEqual(
+            _source_parts("input\r\n<text>\r\nhello\r\n</text>\nplease edit"),
+            ("input\r\n", "hello\r\n", "\nplease edit"),
+        )
+
+    def test_number_inside_a_larger_value_is_not_an_edit_boundary(self):
+        tokenizer = SimpleNamespace(decode=lambda ids: "".join(map(chr, ids)))
+        source = " 2" + "xxx 284, abc 2;" + "z" * 80
+        lookup = Lookup(list(map(ord, source)), 768, tokenizer)
+        self.assertEqual(lookup._breakpoints(2), (source.index(" 2;") + 14,))
 
     def test_delimiter_does_not_hide_the_edit(self):
         delimiter = [8000, 8001, 8002]
