@@ -10,22 +10,36 @@ import mlx.core as mx
 MATCH_LOOKUP_LIMIT = 128
 
 
-def decode_buffers(gpu_ple, concurrency):
+def _buffer_defaults(gpu_ple, defaults):
     if (
         gpu_ple
-        and concurrency == 1
         and hasattr(mx, "config")
         and mx.device_info()["device_name"] == "Apple M4 Max"
     ):
         # MLX caches the first queried default. Loading the model normally
         # primes both limits to 50 on a Max GPU before this engine exists.
-        defaults = {"MLX_MAX_OPS_PER_BUFFER": 600, "MLX_MAX_MB_PER_BUFFER": 1024}
         return {
             name: value
             for name, value in defaults.items()
             if name not in os.environ and mx.config.get(name, 50) == 50
         }
     return {}
+
+
+def decode_buffers(gpu_ple, concurrency):
+    if concurrency != 1:
+        return {}
+    return _buffer_defaults(
+        gpu_ple, {"MLX_MAX_OPS_PER_BUFFER": 600, "MLX_MAX_MB_PER_BUFFER": 1024}
+    )
+
+
+def batch_buffers(gpu_ple, concurrency):
+    # The serial op limit slowed down batches at 8K and beyond. Lift just
+    # the MB split so large KV buffers need fewer command buffer commits.
+    if not 2 <= concurrency <= 32:
+        return {}
+    return _buffer_defaults(gpu_ple, {"MLX_MAX_MB_PER_BUFFER": 512})
 
 
 def add_speculation_options(p):
