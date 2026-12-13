@@ -36,6 +36,25 @@ class OrderedTests(unittest.TestCase):
                 mx.random.normal((1, MATCH_LOOKUP_LIMIT + 1, k)).astype(mx.bfloat16),
             )
 
+    def test_all_halfword_combinations_in_wide_projection(self):
+        # Both halves span every possible bit pattern, in opposite order.
+        layer = nn.QuantizedLinear(512, 1024, bias=False, group_size=64, bits=4)
+        layer.set_dtype(mx.bfloat16)
+        word = mx.arange(65536, dtype=mx.uint32)
+        layer.weight = (word | ((65535 - word) << 16)).reshape(layer.weight.shape)
+        layer.scales = mx.ones_like(layer.scales)
+        layer.biases = mx.zeros_like(layer.biases)
+        # Read all 512 columns separately to avoid hiding a wrong field
+        # behind a BF16 rounding or a sum with another field.
+        positions = mx.arange(512)
+        for start in range(0, 512, 64):
+            ids = positions[start : start + 64]
+            x = (ids[:, None] == positions).astype(mx.bfloat16)[None]
+            y = ordered(layer)(x)
+            values = layer.weight[:, ids // 8].T
+            expected = (values >> (4 * (ids.astype(mx.uint32)[:, None] % 8))) & 15
+            self.assertTrue(mx.array_equal(y[0], expected.astype(mx.bfloat16)).item())
+
     def test_cancellation_distinguishes_four_term_groups(self):
         # A sequential matrix product gives 1 for both rows. Single-token
         # affine Q4 sums each group of four before combining the groups.

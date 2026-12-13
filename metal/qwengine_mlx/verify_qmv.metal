@@ -41,8 +41,18 @@ for (uint start = 0; start < K; start += 32 * E) {
         for (uint i = 0; i < E / 8; ++i) {
             ushort2 bits = as_type<ushort2>((up ? uw : w)[base / 8 + i]);
             #pragma unroll
-            for (uint j = 0; j < 8; ++j)
-                decoded[f][8 * i + j] = half((bits[j / 4] >> (4 * (j % 4))) & 15);
+            for (uint j = 0; j < 8; ++j) {
+                const ushort shift = 4 * (j % 4);
+                if constexpr (PRECOMPUTE && K >= 512) {
+                    // On wide blocks use constant masks and exact half
+                    // scaling. Even 15 << 12 = 61440 fits, with only four
+                    // significant bits. The smallest scale is 2^-12.
+                    const ushort field = bits[j / 4] & ushort(15 << shift);
+                    decoded[f][8 * i + j] = half(field) * half(1.0f / float(1 << shift));
+                } else {
+                    decoded[f][8 * i + j] = half((bits[j / 4] >> shift) & 15);
+                }
+            }
         }
     }
     #pragma unroll
