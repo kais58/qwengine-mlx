@@ -43,7 +43,7 @@ python3 -IS benchmarks/metal/progress.py report "$out" --previous "$earlier"
 python3 -IS benchmarks/metal/progress.py report "$out" --json
 ```
 
-A gain above one means a higher rate, more correct or matching answers, or less time. For the concurrency tests, each 32-slot worker uses ordinary batched decoding. The single-decoder matching worker queues simultaneous requests. The full cold comparison and the answer grading use a single active decoder with the original, matching and fast settings. All four comparisons verify input identity, counts and the worker revision.
+A gain above one means a higher rate, more correct or matching answers, or less time. With `--previous`, the control column shows how the unchanged original performed between those same runs. It can help identify shifts in machine speed. A dash marks a comparison involving a zero count. Each code stream contributes its single longest gap to the p95 gap column. For the concurrency tests, each 32-slot worker uses ordinary batched decoding. The single-decoder matching worker queues simultaneous requests. The full cold comparison and the answer grading use a single active decoder with the original, matching and fast settings. All four comparisons verify input identity, counts and the worker revision.
 
 ## Run
 

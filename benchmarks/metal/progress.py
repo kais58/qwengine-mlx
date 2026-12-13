@@ -222,6 +222,7 @@ def metrics(data):
         for key, unit, higher in (
             ("pooled", "combined tok/s", True),
             ("first_p95_ms", "p95 first ms", False),
+            ("gap_p95_ms", "p95 worst gap ms", False),
         ):
             yield (
                 f"{name} {unit}",
@@ -231,6 +232,13 @@ def metrics(data):
                 stats["batch"][key],
             )
     pairs = {(r["mode"], r["size"], r["first"]): r for r in results["overlap-text"]}
+    yield (
+        "Correct document lookups / 24",
+        "batch",
+        True,
+        sum(pairs["original", *case]["correct"] for case in overlap.CASES),
+        sum(pairs["batch", *case]["correct"] for case in overlap.CASES),
+    )
     for size, first in overlap.CASES:
         key = "code_gap_ms" if first == "code" else "code_first_ms"
         unit = "max gap" if first == "code" else "first event"
@@ -244,25 +252,35 @@ def metrics(data):
 
 
 def render(data, previous=None):
-    heading = "Prior" if previous else "Original"
-    lines = [
-        f"| Measurement | Profile | {heading} | Current | Gain |",
-        "| --- | --- | ---: | ---: | ---: |",
-    ]
+    if previous:
+        lines = [
+            "| Measurement | Profile | Prior | Current | Gain | Control gain |",
+            "| --- | --- | ---: | ---: | ---: | ---: |",
+        ]
+    else:
+        lines = [
+            "| Measurement | Profile | Original | Current | Gain |",
+            "| --- | --- | ---: | ---: | ---: |",
+        ]
 
     def fmt(x):
         return f"{x:,}" if type(x) is int else f"{x:,.3f}"
 
+    def gain(before, after, higher):
+        if before <= 0 or after <= 0:
+            return "—"
+        ratio = after / before if higher else before / after
+        return f"{ratio:.3f}×"
+
     for a, b in zip(metrics(data), metrics(previous or data), strict=True):
         require(a[:3] == b[:3], "different measurements")
-        name, mode, higher, before, current = a
-        if previous:
-            before = b[4]
-        gain = "—"
-        if before > 0 and current > 0:
-            ratio = current / before if higher else before / current
-            gain = f"{ratio:.3f}×"
-        lines.append(f"| {name} | {mode} | {fmt(before)} | {fmt(current)} | {gain} |")
+        name, mode, higher, original, current = a
+        before = b[4] if previous else original
+        control = f" {gain(b[3], original, higher)} |" if previous else ""
+        lines.append(
+            f"| {name} | {mode} | {fmt(before)} | {fmt(current)} | "
+            f"{gain(before, current, higher)} |{control}"
+        )
     return "\n".join(lines)
 
 
@@ -300,6 +318,7 @@ def main():
     print("Current engine", engine)
     if previous:
         print("Prior engine", previous["engine"])
+        print("Control gain compares the unchanged original in the same two runs.")
     print()
     print(render(today, previous))
     print(

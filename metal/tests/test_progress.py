@@ -79,6 +79,19 @@ class ProgressTests(unittest.TestCase):
             self.assertIn("| Pass | batch | 0 | 0 | — |", first)
             self.assertEqual(p.render(4, 1).count("4.000×"), 2)
 
+    def test_control_can_slow_down_while_candidate_improves(self):
+        def rows(factor):
+            yield "Rate", "fast", True, 8 / factor, 20 * factor
+            yield "Latency", "batch", False, 8 * factor, 20 / factor
+            yield "Correct", "matching", True, 0, 10
+
+        with patch.object(p, "metrics", side_effect=rows):
+            self.assertNotIn("Control gain", p.render(2))
+            table = p.render(2, 1)
+            self.assertIn("Control gain", table)
+            self.assertEqual(table.count("2.000× | 0.500× |"), 2)
+            self.assertIn("1.000× | — |", table)
+
     def test_reject_wrong_engine_in_individual_file(self):
         path = self.folder().draft / "trial.json"
         path.write_text(
