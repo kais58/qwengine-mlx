@@ -73,6 +73,32 @@ An independent [checker](../../check_bound.py) uses sets of IDs and never calls 
 
 For a request of `n` counted tokens and minimum cost `b`, an assumed bandwidth `B` imposes a rate at most `n × B / b`. The median applies that bound per case, then takes the median. Pooling divides the total counted tokens by the sum of the minimum times. Proofs and timings are separate. The proof constrains a fixed model of the work, while the HTTP timings include real overhead.
 
+## When the memory model permits 10×
+
+The [threshold check](../../check_credit.py) asks how much work would have to disappear before the memory calculation permits a median of 1,023.33364543 tokens/s. It uses the six traces above and the recorded forecast limits, including every observed acceptance and longer prompt matches. It makes two **separate** changes to the streaming calculation.
+
+* The **credit** column gives the first whole number of bytes we must allow the decoder to skip per pass, with up to eight tokens already completed. In the paid forecast case both the draft and the target get this allowance.
+* The **prefix** column gives the first number of tokens we must allow the decoder to finish before timing starts, with no cache credit. The streaming clock still credits 383 tokens out of 384. Moving this work earlier can increase the time to first content.
+
+| Trace | GB/s | Forecast | Credit, bytes per pass | Prefix, tokens |
+| --- | ---: | --- | ---: | ---: |
+| Matching | 546 | Free | 491,773,152 | 72 |
+| Matching | 546 | Paid | 523,238,144 | 105 |
+| Fast | 546 | Free | 369,063,020 | 54 |
+| Fast | 546 | Paid | 451,470,938 | 83 |
+| Matching | 600 | Free | 268,314,158 | 47 |
+| Matching | 600 | Paid | 388,773,354 | 83 |
+| Fast | 600 | Free | 126,203,357 | 24 |
+| Fast | 600 | Paid | 307,412,354 | 63 |
+
+For example, at 546 GB/s with matching forecasts and free drafting, allowing 71 tokens up front gives at most 1,022.48 tokens/s. Allowing 72 raises that ceiling to 1,024.39. All other work is still free. Crossing this line only removes this particular objection to reaching 10×.
+
+Larger allowances never raise any cost. The program searches for the first integer that meets the target. It then checks a lower bound and an attaining schedule for **every trace on both sides** of each threshold, using independent sets of expert IDs. The comparison takes the median of six rates with exact rational arithmetic. It derives the target from the 18 original HTTP intervals at their saved microsecond precision. The byte values are exact thresholds under these assumptions. They do not measure the size or effectiveness of any hardware cache.
+
+```bash
+.venv/bin/python benchmarks/metal/check_credit.py
+```
+
 ## Hardware replay of the byte counts
 
 [Read-only replay](../../replay_traffic.py) allocates synthetic 32-bit words with the same shared and per-expert sizes. Each pass reads the shared data and the union of selected experts. It must match an independent checksum. The kernels generate no text. Three repetitions rotated the order of the schedules.
