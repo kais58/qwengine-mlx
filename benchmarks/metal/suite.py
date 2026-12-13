@@ -129,7 +129,7 @@ class Run:
         thought = "".join(reasoning)
         row["reasoning_chars"] = len(thought)
         if case.startswith(
-            ("decode/", "auto/", "again/", "off/", "complete/", "extended/")
+            ("decode/", "auto/", "again/", "off/", "complete/", "extended/", "archive/")
         ):
             row["reasoning_sha256"] = hashlib.sha256(thought.encode()).hexdigest()
         if case.startswith(("budget/", "effort/")) and self.tokenizer is not None:

@@ -1,0 +1,118 @@
+"""Check the archive workloads and the paired restart comparison offline."""
+
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
+from compare_sessions import compare, check  # noqa: E402
+from session_suite import digest, prompts  # noqa: E402
+
+
+def trial(index, scale):
+    waves = []
+    for wave, (kind, temp, texts) in enumerate(prompts(index)):
+        rows = [
+            dict(
+                input_sha256=digest(text),
+                text_sha256=digest("answer"),
+                reasoning_sha256=digest("thought"),
+                prompt=21000,
+                cached=20480 if wave else 0,
+                tokens=672,
+                total=21672,
+                finish="length",
+                answer_chars=6,
+                reasoning_chars=7,
+                start_us=0,
+                events_us=[50, 75, 90],
+                answer_us=75,
+                elapsed_us=100 * scale,
+            )
+            for text in texts
+        ]
+        waves.append(
+            dict(
+                trial=index,
+                wave=wave,
+                task=kind,
+                temperature=temp,
+                model="qwen4",
+                effort="low",
+                limit=672,
+                driver_sha256=digest("client"),
+                requests=rows,
+            )
+        )
+    return waves
+
+
+class SessionTests(unittest.TestCase):
+    def test_all_upstream_prompts_in_order(self):
+        # Independently generated with scripts/bench_tp2.py at c680a08.
+        hashes = [
+            digest(s) for i in range(1, 9) for _, _, batch in prompts(i) for s in batch
+        ]
+        self.assertEqual(len(set(hashes)), 432)
+        self.assertEqual(
+            digest("".join(hashes)),
+            "19ee5bbbbd28ee32fb068e8f646288c6f48da1f3c23775fc4ee5217a7efe441d",
+        )
+
+    def test_paired_wave_clock_and_answer_coverage(self):
+        before = trial(1, 2) + trial(2, 1)
+        after = trial(1, 1) + trial(2, 1)
+        for wave in before:
+            for r in wave["requests"]:
+                r.update(
+                    answer_us=None, answer_chars=0, text_sha256=digest(""), cached=0
+                )
+        result = compare(before, after, 2, 672, aligned=True)
+        self.assertEqual(result["all"]["ratios"], [2, 1])
+        self.assertEqual(result["all"]["wins"], 1)
+        self.assertEqual(result["all"]["median_ratio"], 1.5)
+        self.assertEqual((result["greedy"], result["identical"]), (30, 0))
+        self.assertIsNone(result["all"]["baseline"]["answer_p95_s"])
+        self.assertEqual(result["all"]["candidate"]["answer_starts"], 108)
+        self.assertEqual(result["cold"]["candidate"]["hits"], 0)
+        self.assertEqual(result["followup"]["candidate"]["hits"], 102)
+        self.assertEqual(result["followup"]["baseline"]["hits"], 0)
+
+    def test_rejects_changed_work_and_inconsistent_clocks(self):
+        good = trial(1, 1)
+        for key, value in (
+            ("events_us", [75, 50]),
+            ("elapsed_us", 80),
+            ("answer_us", 74),
+            ("answer_chars", 0),
+            ("cached", 21000),
+            ("tokens", 671),
+            ("prompt", 21001),
+            ("input_sha256", digest("other")),
+            ("reasoning_sha256", ""),
+        ):
+            bad = deepcopy(good)
+            bad[1]["requests"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check(bad, 1, 672)
+        for field, value in (
+            ("trial", 2),
+            ("task", "prose"),
+            ("driver_sha256", digest("other")),
+        ):
+            bad = deepcopy(good)
+            bad[0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(bad, 1, 672)
+        bad = deepcopy(good)
+        bad[2]["requests"][0]["cached"] = 0
+        check(bad, 1, 672)
+        with self.assertRaises(ValueError):
+            check(bad, 1, 672, aligned=True)
+        with self.assertRaises(ValueError):
+            check(bad[:-1], 1, 672)
+        for wave in bad:
+            wave["driver_sha256"] = digest("new")
+        with self.assertRaises(ValueError):
+            compare(good, bad, 1, 672)
