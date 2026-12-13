@@ -9,6 +9,7 @@ from .backend import DEFAULT_CONTEXT, load_engine
 from .chat import GenerationParams, QwenEngine, router
 from .cli import nonnegative, positive
 from .options import add_speculation_options, check_speculation, load_drafter
+from .render import PromptReuse, supports_reuse
 
 
 def main():
@@ -94,4 +95,6 @@ def main():
             template_kwargs={"enable_thinking": None, "reasoning_effort": "off"},
         ),
     )
+    if supports_reuse(tokenizer):
+        state.prompts = PromptReuse(state.prompts, tokenizer)
     uvicorn.run(app.make_app(state, router), host=args.host, port=args.port)
