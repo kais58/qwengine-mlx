@@ -1,0 +1,101 @@
+"""Keep the workloads at d99bbd2 reproducible without a running model."""
+
+from collections import Counter
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
+import turn_suite as suite  # noqa: E402
+from compare_turns import HISTORY, LENGTHS, ORIGINAL, compare, validate  # noqa: E402
+
+
+class HistoryClientTests(unittest.TestCase):
+    def test_canonical_requests_and_targets(self):
+        h = sha256()
+        count = 0
+        places = Counter()
+        for trial in range(1, 9):
+            for i, profile in enumerate(suite.order(trial)):
+                places[profile, i] += 1
+            for _, _, _, pairs in suite.tasks(trial):
+                for pair in pairs:
+                    h.update(json.dumps(pair, sort_keys=True).encode())
+                    count += 1
+        self.assertEqual(count, 2464)
+        # Independently generated from the upstream prompt function.
+        self.assertEqual(
+            h.hexdigest(),
+            "183eb57436290aba247f4fc6546725af1bc2dc99df7707e9ead307a94dfac590",
+        )
+        self.assertEqual(len(places), 16)
+        self.assertEqual(set(places.values()), {2})
+
+    def generate(self, profile):
+        inputs = iter(suite.tasks(1))
+
+        def mock(url, kind, bodies):
+            name, action, index, expected = next(inputs)
+            self.assertEqual((kind, bodies), (action, expected))
+            n = LENGTHS[name]
+            ns = 999000 if index == 0 else 100000
+            if kind != "reply":
+                return ns, [dict(tokens=[], count=n) for _ in bodies]
+            hit = HISTORY.get(name, 0) if index and profile == "history" else 0
+            answer = bodies[0][1] if name != "five" or index else " "
+            msg = dict(role="assistant", content=answer)
+            usage = dict(
+                prompt_tokens=n,
+                completion_tokens=1,
+                total_tokens=n + 1,
+                prompt_tokens_details=dict(cached_tokens=hit),
+            )
+            return ns, [
+                dict(
+                    model="qwen4",
+                    choices=[dict(message=msg, index=0, finish_reason="length")],
+                    usage=usage,
+                )
+            ]
+
+        with patch.object(suite, "wave", mock):
+            trial = suite.run("", 1)
+        engine = (
+            ORIGINAL if profile == "original" else sha256(profile.encode()).hexdigest()
+        )
+        return dict(
+            trial, profile=profile, worker=engine, driver=suite.driver(), trial=1
+        )
+
+    def test_cold_work_and_errors_stay_in_totals(self):
+        data = [self.generate(p) for p in suite.order(1)]
+        result = compare(data, check_driver=True, trials=1)
+        r = result["history"]
+        self.assertEqual(r["work"]["correct"], 49)
+        self.assertEqual(r["work"]["requests"], 50)
+        self.assertEqual(r["work"]["same_original"], 50)
+        self.assertEqual(r["work"]["cached"], 9 * (89 + 729 + 3610))
+        self.assertEqual(r["cases"]["five"]["reply"]["ms"], 0.1)
+        self.assertNotIn("reply", r["cases"]["calls"])
+
+    def test_reject_wrong_cache_count_grade_or_body(self):
+        initial = self.generate("history")
+        for name, value in (
+            ("correct", False),
+            ("cached", 0),
+            ("case", "other"),
+            ("prompt", [1]),
+        ):
+            row = deepcopy(initial)
+            hit = next(
+                r
+                for r in row["rows"]
+                if r["case"] == "chat" and r["kind"] == "reply" and r["index"] == 1
+            )
+            hit[name] = value
+            with self.assertRaises(ValueError):
+                validate(row, 1, "history", row["worker"])

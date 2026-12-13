@@ -88,7 +88,7 @@ def measure(args, directory):
     from suite import msg
 
     rows = []
-    with worker(args, "matching", observe_dir=directory) as (url, engine):
+    with worker(args, "matching", observer=(__file__, directory)) as (url, engine):
         client = Client(SimpleNamespace(model="qwen4", url=url, output=args.output))
         # Below the speculation threshold. No VerifiedRow is created.
         client.chat("warmup", msg("List integers one through twenty."), 24)

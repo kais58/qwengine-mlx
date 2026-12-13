@@ -100,7 +100,7 @@ class Client(Run):
 
 
 @contextmanager
-def worker(args, profile, *, cache_entries=0, cache_mib=0, observe_dir=None):
+def worker(args, profile, *, cache_entries=0, cache_mib=0, observer=None):
     root = args.original if profile == "original" else args.candidate
     root = root.resolve(strict=True)
     engine = fingerprint(root)
@@ -116,9 +116,9 @@ def worker(args, profile, *, cache_entries=0, cache_mib=0, observe_dir=None):
         "server.main()"
     )
     launch = ["-c", code, str(root)]
-    if observe_dir is not None:
-        observer = Path(__file__).with_name("first_event.py")
-        launch = [str(observer), "--worker", str(root), str(observe_dir)]
+    if observer is not None:
+        script, *options = observer
+        launch = [str(script), "--worker", str(root), *map(str, options)]
     command = [
         sys.executable,
         "-P",
