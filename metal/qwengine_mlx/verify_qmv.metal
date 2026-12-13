@@ -24,63 +24,78 @@ if constexpr (ROUTED) {
 }
 float partial[ROWS][2] = {};
 
-#pragma clang loop unroll(disable)
-for (uint start = 0; start < K; start += 32 * E) {
-    uint col = start + lane * E;
-    // All sixteen possible nibbles are exact in half. Keep activations,
-    // scale, bias and accumulation in float for the single-row reduction.
-    half decoded[2][E];
-    float scale[2], bias[2];
-    #pragma unroll
-    for (uint f = 0; f < 2; ++f) {
-        const uint base = (base_channel + (GATED ? 0 : f)) * K + col;
-        const bool up = GATED && f == 1;
-        scale[f] = float((up ? us : sc)[base / 64]);
-        bias[f] = float((up ? ub : bi)[base / 64]);
+// Each routed SIMD group has the same count in every lane. Pick the
+// active rows once so short expert runs skip unused work throughout K.
+// Dense tiles retain the runtime check for their last partial block.
+constexpr bool specialize = ROUTED && ROWS == 4;
+auto project = [&](auto rows) {
+    constexpr uint active = decltype(rows)::value;
+    #pragma clang loop unroll(disable)
+    for (uint start = 0; start < K; start += 32 * E) {
+        uint col = start + lane * E;
+        // All sixteen possible nibbles are exact in half. Keep activations,
+        // scale, bias and accumulation in float for the single-row reduction.
+        half decoded[2][E];
+        float scale[2], bias[2];
         #pragma unroll
-        for (uint i = 0; i < E / 8; ++i) {
-            ushort2 bits = as_type<ushort2>((up ? uw : w)[base / 8 + i]);
+        for (uint f = 0; f < 2; ++f) {
+            const uint base = (base_channel + (GATED ? 0 : f)) * K + col;
+            const bool up = GATED && f == 1;
+            scale[f] = float((up ? us : sc)[base / 64]);
+            bias[f] = float((up ? ub : bi)[base / 64]);
             #pragma unroll
-            for (uint j = 0; j < 8; ++j) {
-                const ushort shift = 4 * (j % 4);
-                if constexpr (PRECOMPUTE && K >= 512) {
-                    // On wide blocks use constant masks and exact half
-                    // scaling. Even 15 << 12 = 61440 fits, with only four
-                    // significant bits. The smallest scale is 2^-12.
-                    const ushort field = bits[j / 4] & ushort(15 << shift);
-                    decoded[f][8 * i + j] = half(field) * half(1.0f / float(1 << shift));
-                } else {
-                    decoded[f][8 * i + j] = half((bits[j / 4] >> shift) & 15);
+            for (uint i = 0; i < E / 8; ++i) {
+                ushort2 bits = as_type<ushort2>((up ? uw : w)[base / 8 + i]);
+                #pragma unroll
+                for (uint j = 0; j < 8; ++j) {
+                    const ushort shift = 4 * (j % 4);
+                    if constexpr (PRECOMPUTE && K >= 512) {
+                        // On wide blocks use constant masks and exact half
+                        // scaling. Even 15 << 12 = 61440 fits, with only four
+                        // significant bits. The smallest scale is 2^-12.
+                        const ushort field = bits[j / 4] & ushort(15 << shift);
+                        decoded[f][8 * i + j] = half(field) * half(1.0f / float(1 << shift));
+                    } else {
+                        decoded[f][8 * i + j] = half((bits[j / 4] >> shift) & 15);
+                    }
                 }
             }
         }
-    }
-    #pragma unroll
-    for (uint t = 0; t < ROWS; ++t) {
-        if (t >= count) continue;
-        uint row = source[t] / STRIDE;
-        float x[E];
         #pragma unroll
-        for (uint i = 0; i < E; ++i)
-            x[i] = float(src[row * K + col + i]);
-        float total = 0;
-        if constexpr (PRECOMPUTE) {
-            total = sums[(row * K + col) / E];
-        } else {
+        for (uint t = 0; t < ROWS; ++t) {
+            if (t >= (specialize ? active : count)) continue;
+            uint row = source[t] / STRIDE;
+            float x[E];
             #pragma unroll
-            for (uint i = 0; i < E; i += 4)
-                total += x[i] + x[i+1] + x[i+2] + x[i+3];
-        }
-        #pragma unroll
-        for (uint f = 0; f < 2; ++f) {
-            float prod = 0;
+            for (uint i = 0; i < E; ++i)
+                x[i] = float(src[row * K + col + i]);
+            float total = 0;
+            if constexpr (PRECOMPUTE) {
+                total = sums[(row * K + col) / E];
+            } else {
+                #pragma unroll
+                for (uint i = 0; i < E; i += 4)
+                    total += x[i] + x[i+1] + x[i+2] + x[i+3];
+            }
             #pragma unroll
-            for (uint i = 0; i < E; i += 4)
-                prod += x[i] * decoded[f][i] + x[i+1] * decoded[f][i+1]
-                        + x[i+2] * decoded[f][i+2] + x[i+3] * decoded[f][i+3];
-            partial[t][f] += scale[f] * prod + bias[f] * total;
+            for (uint f = 0; f < 2; ++f) {
+                float prod = 0;
+                #pragma unroll
+                for (uint i = 0; i < E; i += 4)
+                    prod += x[i] * decoded[f][i] + x[i+1] * decoded[f][i+1]
+                            + x[i+2] * decoded[f][i+2] + x[i+3] * decoded[f][i+3];
+                partial[t][f] += scale[f] * prod + bias[f] * total;
+            }
         }
     }
+};
+if constexpr (specialize) {
+    if (count == 1) project(metal::integral_constant<uint, 1>{});
+    else if (count == 2) project(metal::integral_constant<uint, 2>{});
+    else if (count == 3) project(metal::integral_constant<uint, 3>{});
+    else project(metal::integral_constant<uint, 4>{});
+} else {
+    project(metal::integral_constant<uint, ROWS>{});
 }
 // Upstream 870bdaf reduces independent outputs together. On the M4,
 // simd_sum combines low lane bits first. Each exchange fixes another

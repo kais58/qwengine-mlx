@@ -160,6 +160,26 @@ class ExpertTests(unittest.TestCase):
                 actual = view(x[:, :width], ids[:, :width])
                 self.assertTrue(mx.array_equal(actual, expected[:, :width]).item())
 
+    def test_ordered_sparse_tails_at_both_grouping_methods(self):
+        mx.random.seed(126)
+        layer = SwitchGLU(2048, 512, 16)
+        nn.quantize(layer, group_size=64, bits=4)
+        layer.set_dtype(mx.bfloat16)
+        layer.eval()
+        view = ordered(MetalSwitch(layer))
+        # Use all four active row counts together. Route 7 fills the
+        # remainder without touching the four rare experts.
+        rare = [[*range(7), 7 + n] for n in range(1, 5) for _ in range(n)]
+        ids = mx.array([rare + [list(range(8))] * 118], mx.uint32)
+        x = mx.random.normal((1, 128, 2048)).astype(mx.bfloat16)
+        single = mx.concatenate(
+            [layer(x[:, i : i + 1], ids[:, i : i + 1]) for i in range(128)], axis=1
+        )
+        for n in (10, 16, 63, 64, 65, 128):
+            with self.subTest(width=n):
+                y = view(x[:, :n], ids[:, :n])
+                self.assertTrue(mx.array_equal(y, single[:, :n]).item())
+
     def test_scattered_outputs_match_switch_glu(self):
         mx.random.seed(771)
         # Keep the test small. The inference path checks for 256 experts.
