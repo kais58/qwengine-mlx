@@ -61,6 +61,43 @@ class SparkTests(unittest.TestCase):
         self.assertFalse(city("Portland", "third")["seattle"])
         self.assertNotIn("Seattle", json.dumps(a))
 
+    def test_missing_content_or_function_cannot_pass(self):
+        cold = row("cold", "3438 and 82")
+        check.check_response(cold)
+        for wrong in (
+            dict(visible_chars=0),
+            dict(reasoning_chars=1),
+            dict(finish="tool_calls"),
+            dict(seattle=True),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                check.check_response({**cold, **wrong})
+
+    def test_stricter_grades_can_fail_a_client_match(self):
+        summary = {
+            "long_cold": dict(prompt_tokens=43135, needle_ok=True),
+            "tool_call_ok": True,
+            "c1_think": dict(reasoning_len=10),
+        }
+        for n in (2, 4):
+            summary[f"c{n}_nothink"] = dict(
+                per_stream=[111.0, 113.0] * (n // 2), per_stream_median=112.0
+            )
+        rows = [{} for _ in spark.CASES]
+        rows[3].update(reasoning_chars=10)
+        rows[-4].update(prompt=43135, numbers=False)
+        rows[-1].update(seattle=False)
+        run = dict(summary=summary, rows=rows)
+        check.check_summary(run)
+        rows[-4]["numbers"] = True
+        summary["long_cold"]["needle_ok"] = False
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            check.check_summary(run)
+        rows[-4]["numbers"] = False
+        summary["c2_nothink"]["per_stream_median"] += 3
+        with self.assertRaisesRegex(ValueError, "median"):
+            check.check_summary(run)
+
     def test_concurrency_uses_total_wall_time(self):
         s = {
             "long_cold": dict(prompt_tokens=43135, ttft_s=17.8),
