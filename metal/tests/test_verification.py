@@ -349,6 +349,34 @@ class LookupTests(unittest.TestCase):
             self.assertEqual(Lookup(p, 32, tok).propose(p + [first], 1024), [])
             self.assertEqual(Lookup(p, 768).propose(p + [first], 1024), [])
 
+    def test_final_file_token_leaves_the_next_decision_to_the_target(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        source = "x = 3\n" * 28 + "result = x"
+        for start, answer, suffix in (
+            ("<file>\n", source, "\n</file>"),
+            ("", "```python\n" + source + "\n```", ""),
+        ):
+            text = "Print the file\n" + start + answer + suffix + "\nMore instructions"
+            prompt = tok.encode(text)
+            lookup = Lookup(prompt, 768, tok)
+            y = tok.encode(answer)
+            probe = lookup.propose(prompt + y[:1], 1024)
+            self.assertEqual(probe, y[1:64])
+            lookup.observe(probe, y[1:65])
+            final = lookup.propose(prompt + y[:65], 1024)
+            self.assertEqual(final, y[65:])
+            # An extra generated word, a stop, and a turn delimiter
+            # are all legal next tokens. None comes from this hint.
+            for token in (0, 1, 4000):
+                self.assertEqual(
+                    accepted_count(final, final + [token], {0}), len(final) + 1
+                )
+            lookup.observe(final, final + [4000])
+            self.assertIsNone(lookup.continuation)
+
     def test_file_rename_ignores_inline_fences_and_accepts_lowercase(self):
         tok = SimpleNamespace(
             encode=lambda s, **kwargs: list(map(ord, s)),

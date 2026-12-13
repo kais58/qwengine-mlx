@@ -66,6 +66,7 @@ class Lookup:
         windows = zip(*(islice(prompt, j, None) for j in range(6)))
         self.index = dict(zip(windows, range(6, len(prompt))))
         self.continuation = self.origin = None
+        self.file_end = None
         self.anchor = None
         self.hints = None
         self.change = None
@@ -365,13 +366,24 @@ class Lookup:
                 return None
             before = head[: tag.end()]
             close = f"\n</{tag[1]}>"
-        if close not in self.tokenizer.decode(self.prompt[-256:]):
+        tail = self.tokenizer.decode(self.prompt[-256:])
+        boundary = tail.rfind(close)
+        if boundary < 0:
             return None
         # Require a token boundary. A tokenizer can merge the preceding
         # newline with the start of the source or normalize a delimiter.
         ids = self.tokenizer.encode(before, add_special_tokens=False)
         pos = len(ids)
         if pos < 256 and self.prompt[: pos + 1] == [*ids, first]:
+            # Let the bonus prediction decide what comes after the file.
+            # Scoring user instructions or a template after the final line
+            # otherwise forces a partial recurrent commit on the whole span.
+            if fence:
+                boundary += len(close)
+            suffix = self.tokenizer.encode(tail[boundary:], add_special_tokens=False)
+            end = len(self.prompt) - len(suffix)
+            if end > pos + 64 and self.prompt[end:] == list(suffix):
+                self.file_end = end
             return pos + 1
         return None
 
@@ -417,6 +429,8 @@ class Lookup:
         if self.probes_left and min(len(self.prompt) - pos, room) > 256:
             width = min(width, 192)
         end = min(len(self.prompt), pos + min(room, width) - 1)
+        if self.file_end and pos < self.file_end:
+            end = min(end, self.file_end)
         if confident and self.hints:
             for hint in self.hints:
                 if pos + 32 < hint and hint + 64 < end:
