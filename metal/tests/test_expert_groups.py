@@ -6,7 +6,7 @@ import mlx.core as mx
 from mlx import nn
 from mlx_lm.layers.moe import SwitchGLU
 
-from qwengine_mlx.qmv import GROUP, MetalSwitch, peer_groups
+from qwengine_mlx.qmv import GROUP, MetalSwitch, expert_tiles, peer_groups
 
 
 @unittest.skipUnless(mx.metal.is_available(), "requires Metal")
@@ -32,6 +32,56 @@ class ExpertTests(unittest.TestCase):
                     )
                     seen.extend(slots[:count])
                 self.assertEqual(sorted(seen), list(range(8 * m)))
+
+    def test_wide_groups_cover_sorted_routes_once(self):
+        for rows in (8, 16):
+            for size in (128, 129, 255, 256, 1024):
+                # Leave most experts empty, including the last one. Vary
+                # tile boundaries so even consecutive short runs get a slot.
+                raw = [(i * 31 % 29) if i % 3 else 71 for i in range(size * 8)]
+                idx = mx.array(raw, mx.uint32).reshape(1, size, 8)
+                with self.subTest(rows=rows, size=size):
+                    order, tiles = expert_tiles(idx, 256, rows)
+                    ordered = [raw[j] for j in order.tolist()]
+                    self.assertEqual(ordered, sorted(raw))
+                    next_slot = 0
+                    for start, expert, count in tiles.tolist():
+                        self.assertEqual(start, next_slot)
+                        self.assertLessEqual(count, rows)
+                        self.assertEqual(
+                            ordered[start : start + count], [expert] * count
+                        )
+                        next_slot += count
+                    self.assertEqual(next_slot, size * 8)
+
+    def test_sorted_matrix_products_match_switch_glu(self):
+        mx.random.seed(2010)
+        layer = SwitchGLU(2048, 512, 32)
+        nn.quantize(layer, group_size=64, bits=4)
+        layer.set_dtype(mx.bfloat16)
+        layer.eval()
+        fused = MetalSwitch(layer)
+        x = mx.random.normal((1, 1024, 2048)).astype(mx.bfloat16)
+        lanes = mx.arange(8, dtype=mx.uint32)
+        repeated = mx.broadcast_to(lanes, (1, 1024, 8))
+        # Shared routes on every row plus a changing set of rare experts.
+        scores = mx.random.normal((1, 1024, 32))
+        scores[..., :3] += 100
+        mixed = mx.argsort(scores, axis=-1)[..., :8]
+        for size, routes in (
+            (127, mixed),
+            (128, repeated),
+            (129, mixed),
+            (384, mixed),
+            (385, mixed),
+            (768, repeated),
+            (1024, mixed),
+        ):
+            with self.subTest(size=size):
+                inputs = x[:, :size], routes[:, :size]
+                expected = layer(*inputs)
+                actual = fused(*inputs)
+                self.assertTrue(mx.array_equal(actual, expected).item())
 
     def test_scattered_outputs_match_switch_glu(self):
         mx.random.seed(771)

@@ -50,6 +50,63 @@ def peer_groups(indices):
     )[0]
 
 
+def expert_tiles(indices, experts, rows):
+    """Use one sorted route order for the three large projections."""
+    flattened = indices.flatten()
+    order = mx.argsort(flattened)
+    tiles = kernel("expert_tiles", ("idx",), "tiles")(
+        inputs=[flattened[order]],
+        template=[("B", rows)],
+        grid=(experts, 1, 1),
+        threadgroup=(64, 1, 1),
+        output_shapes=[(experts + indices.size // rows, 3)],
+        output_dtypes=[mx.uint32],
+    )[0]
+    return order, tiles
+
+
+def grouped(layer, x, indices):
+    """Score sorted expert tiles without expanding and copying the input."""
+    rows = 8 if x.shape[1] <= 384 else 16
+    order, tiles = expert_tiles(indices, layer.gate_proj.weight.shape[0], rows)
+
+    def run(linear, src, up=None):
+        gated = up is not None
+        extra = up if gated else linear
+        n = linear.weight.shape[1]
+        return kernel(
+            "expert_qmm",
+            ("src", "w", "sc", "bi", "uw", "us", "ub", "tiles", "order"),
+            "out",
+        )(
+            inputs=[
+                src,
+                linear.weight,
+                linear.scales,
+                linear.biases,
+                extra.weight,
+                extra.scales,
+                extra.biases,
+                tiles,
+                order,
+            ],
+            template=[
+                ("T", x.dtype),
+                ("B", rows),
+                ("K", src.shape[-1]),
+                ("N", n),
+                ("GATED", gated),
+            ],
+            grid=((4 if gated else 2) * n, len(tiles), 1),
+            threadgroup=(64, 1, 1),
+            output_shapes=[(*indices.shape, n)],
+            output_dtypes=[x.dtype],
+        )[0]
+
+    hidden = run(layer.gate_proj, x, up=layer.up_proj)
+    return run(layer.down_proj, hidden)
+
+
 class MetalSwitch(nn.Module):
     """Reuse one routing map for two input projections and the output."""
 
@@ -85,7 +142,7 @@ class MetalSwitch(nn.Module):
         if not (
             x.ndim == 3
             and x.shape[0] == 1
-            and 3 <= x.shape[1] <= 8
+            and (3 <= x.shape[1] <= 8 or 128 <= x.shape[1] <= 1024)
             and x.shape[2] == 2048
             and x.dtype == mx.bfloat16
             and indices.shape == (1, x.shape[1], 8)
@@ -93,6 +150,10 @@ class MetalSwitch(nn.Module):
             and not self.training
         ):
             return layer(x, indices)
+        if x.shape[1] >= 128:
+            # Sorted MLX gather_qmm uses matrix products once at least
+            # four routes per expert are present on average (8 * 128 / 256).
+            return grouped(layer, x, indices)
         groups = peer_groups(indices)
         hidden = project(layer.gate_proj, x, groups, up=layer.up_proj)
         return project(layer.down_proj, hidden, groups)
