@@ -32,6 +32,19 @@ class BoundTests(unittest.TestCase):
             serial.first_feasible([0, 9, 14, 4, 13], Fraction(750000001)), 4
         )
 
+    def test_block_truncation_relaxes_strict_widths_including_final_block(self):
+        self.assertEqual(serial.free_truncation([7, 8, 3, 5]), [3, 3, 3, 5])
+        rng = Random(617)
+        for _ in range(100):
+            costs = [rng.randint(1, 100) for _ in range(4)]
+            # Enumerate only full blocks, but allow the last one to
+            # overshoot the required length by at most three.
+            full = serial.lengths(costs, 14)
+            partial = serial.lengths(serial.free_truncation(costs), 11)
+            for n in range(1, 12):
+                self.assertEqual(partial[n], min(full[n : n + 4]))
+                self.assertLessEqual(partial[n], full[n])
+
     def test_timing_relaxation_against_every_partition(self):
         random = Random(813)
         for n in range(1, 10):

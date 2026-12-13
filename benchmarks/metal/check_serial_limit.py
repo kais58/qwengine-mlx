@@ -31,6 +31,14 @@ def fastest(costs):
     return [by_width[w] for w in range(1, len(by_width) + 1)]
 
 
+def free_truncation(library):
+    """A block can also emit any shorter prefix at the same price."""
+    costs = list(library)
+    for i in range(len(costs) - 2, -1, -1):
+        costs[i] = min(costs[i], costs[i + 1])
+    return costs
+
+
 def cheapest(costs, caps, free=0):
     """Independent forward search from every free starting boundary."""
     if not 0 <= free < len(costs):
@@ -128,19 +136,29 @@ def bound(table):
                 observed = cheapest(costs, limits, free)
                 if observed != min(item[key]["potential"][: free + 1]):
                     raise ValueError(f"forward and reverse minima disagree for {name}")
-    dp = lengths(library, n)
+    # The real decoder can sometimes accept seven rows of a faster
+    # eight-row operation. Even a final overrun can be discarded here.
+    complete = lengths(library, n)
+    discounted = free_truncation(library)
+    dp = lengths(discounted, n)
     for free in (0, 1, 8, maximum):
         credits = n - 1 if free else n
         caps = [min(maximum, n - i) for i in range(n)]
-        total = cheapest([library] * n, caps, free)
-        if total != min(dp[n - free :]):
+        full = cheapest([library] * n, caps, free)
+        total = cheapest([discounted] * n, caps, free)
+        if (
+            full != min(complete[n - free :])
+            or total != min(dp[n - free :])
+            or total > full
+        ):
             raise ValueError("different minima with reusable timings")
         serial = rate(credits, total)
         ceiling = peak * credits / (n - free)
         if serial > ceiling:
             raise ValueError("invalid library bound")
         print(
-            f"free {free} credit {credits} best serial {total} ns, "
+            f"free {free} credit {credits} full blocks {full} ns, "
+            f"with free discards {total} ns, "
             f"{float(serial):.2f} tokens/s, ratio bound {float(ceiling):.2f}, "
             f"{float(100 * (1 - serial / target)):.2f}% less time needed to reach 10x"
         )
