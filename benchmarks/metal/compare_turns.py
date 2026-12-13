@@ -36,6 +36,7 @@ def validate(run, trial, profile, source, *, check_driver=False):
     if check_driver:
         require(run["driver"] == driver(), "driver changed")
     inputs = sha256()
+    expected_answers = sha256()
     answers = []
     times = defaultdict(list)
     counts = Counter()
@@ -63,7 +64,9 @@ def validate(run, trial, profile, source, *, check_driver=False):
             continue
 
         h = row["answer_sha256"]
-        expected = sha256(json.dumps(bodies[0][1]).encode()).hexdigest()
+        raw = json.dumps(bodies[0][1]).encode()
+        expected_answers.update(raw)
+        expected = sha256(raw).hexdigest()
         require(
             re.fullmatch("[a-f0-9]{64}", h) and row["correct"] is (h == expected),
             "wrong digit grade",
@@ -87,6 +90,11 @@ def validate(run, trial, profile, source, *, check_driver=False):
         )
     require(inputs.hexdigest() == run["inputs_sha256"], "changed HTTP inputs")
     require(counts["requests"] == 50 and counts["prompt"] == 46040, "missing work")
+    require(
+        (expected_answers.hexdigest() == run["answers_sha256"])
+        == (counts["correct"] == counts["requests"]),
+        "whole answer digest disagrees with individual grades",
+    )
     return counts, answers, times, hits
 
 
@@ -105,6 +113,7 @@ def compare(data, candidate=None, *, check_driver=False, trials=8):
     i = 0
     for trial in range(1, trials + 1):
         groups = {}
+        answer_sets = {}
         for profile in order(trial):
             run = data[i]
             i += 1
@@ -114,8 +123,10 @@ def compare(data, candidate=None, *, check_driver=False, trials=8):
             )
             counts[profile].update(work)
             replies[profile].extend(ans)
+            digest = run["answers_sha256"]
             require(
-                groups.setdefault(run["answers_sha256"], ans) == ans,
+                groups.setdefault(digest, ans) == ans
+                and answer_sets.setdefault(tuple(ans), digest) == digest,
                 "inconsistent answer digests",
             )
             for key, values in clocks.items():

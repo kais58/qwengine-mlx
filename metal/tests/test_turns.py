@@ -35,7 +35,7 @@ class HistoryClientTests(unittest.TestCase):
         self.assertEqual(len(places), 16)
         self.assertEqual(set(places.values()), {2})
 
-    def generate(self, profile):
+    def generate(self, profile, *, exact=False):
         inputs = iter(suite.tasks(1))
 
         def mock(url, kind, bodies):
@@ -46,7 +46,7 @@ class HistoryClientTests(unittest.TestCase):
             if kind != "reply":
                 return ns, [dict(tokens=[], count=n) for _ in bodies]
             hit = HISTORY.get(name, 0) if index and profile == "history" else 0
-            answer = bodies[0][1] if name != "five" or index else " "
+            answer = bodies[0][1] if exact or name != "five" or index else " "
             msg = dict(role="assistant", content=answer)
             usage = dict(
                 prompt_tokens=n,
@@ -81,6 +81,18 @@ class HistoryClientTests(unittest.TestCase):
         self.assertEqual(r["work"]["cached"], 9 * (89 + 729 + 3610))
         self.assertEqual(r["cases"]["five"]["reply"]["ms"], 0.1)
         self.assertNotIn("reply", r["cases"]["calls"])
+
+    def test_reject_inconsistent_overall_answer_digest(self):
+        row = self.generate("original", exact=True)
+        validate(row, 1, "original", ORIGINAL)
+        row["answers_sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "whole answer digest"):
+            validate(row, 1, "original", ORIGINAL)
+
+        data = [self.generate(p) for p in suite.order(1)]
+        data[0]["answers_sha256"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "inconsistent answer digests"):
+            compare(data, trials=1)
 
     def test_reject_wrong_cache_count_grade_or_body(self):
         initial = self.generate("history")
