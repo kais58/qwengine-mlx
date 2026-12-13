@@ -22,7 +22,7 @@ def fingerprint(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
 
 
-def check_stream(row, tokens, cold, aligned):
+def check_stream(row, tokens, cold, aligned, *, allow_stop=False):
     events = row["events_us"]
     answer = row["answer_us"]
     n = row["tokens"]
@@ -43,8 +43,15 @@ def check_stream(row, tokens, cold, aligned):
         and 20500 < prompt < 22000
         and cache < prompt
         and row["total"] == prompt + n
-        and n == tokens
-        and row["finish"] == "length",
+        and (
+            (n == tokens and row["finish"] == "length")
+            or (
+                allow_stop
+                and 1 < n <= tokens
+                and row["finish"] == "stop"
+                and row["answer_chars"] > 0
+            )
+        ),
         "invalid token counts or incomplete generation",
     )
     # MLX can retain a nonaligned recurrent prefix, or miss entirely.
@@ -70,7 +77,9 @@ def check_stream(row, tokens, cold, aligned):
     )
 
 
-def check(data, trials, tokens, *, aligned=False, tokenizer=None):
+def check(
+    data, trials, tokens, *, aligned=False, tokenizer=None, allow_sampled_stops=False
+):
     require(
         type(trials) is int and trials >= 1 and type(tokens) is int and tokens >= 16,
         "invalid limits",
@@ -103,7 +112,13 @@ def check(data, trials, tokens, *, aligned=False, tokenizer=None):
                 "changed benchmark layout or client",
             )
             for text, row in zip(texts, rows, strict=True):
-                check_stream(row, tokens, wave == 0, aligned)
+                check_stream(
+                    row,
+                    tokens,
+                    wave == 0,
+                    aligned,
+                    allow_stop=allow_sampled_stops and temperature > 0,
+                )
                 h = row["input_sha256"]
                 require(
                     h == digest(text) and h not in hashes, "changed or duplicate input"
@@ -140,6 +155,7 @@ def summarize(waves):
     ]
     return dict(
         requests=len(rows),
+        natural_stops=sum(r["finish"] == "stop" for r in rows),
         tokens=tokens,
         seconds=elapsed / 1e6,
         aggregate_tps=tokens * 1e6 / elapsed,
@@ -173,9 +189,31 @@ def paired(left, right, trials):
     )
 
 
-def compare(left, right, trials, tokens, *, aligned=False, tokenizer=None):
-    a = check(left, trials, tokens, tokenizer=tokenizer)
-    b = check(right, trials, tokens, aligned=aligned, tokenizer=tokenizer)
+def compare(
+    left,
+    right,
+    trials,
+    tokens,
+    *,
+    aligned=False,
+    tokenizer=None,
+    allow_sampled_stops=False,
+):
+    a = check(
+        left,
+        trials,
+        tokens,
+        tokenizer=tokenizer,
+        allow_sampled_stops=allow_sampled_stops,
+    )
+    b = check(
+        right,
+        trials,
+        tokens,
+        aligned=aligned,
+        tokenizer=tokenizer,
+        allow_sampled_stops=allow_sampled_stops,
+    )
     require(a == b, "different benchmark clients")
     greedy = hits = 0
     for u, v in zip(left, right, strict=True):
@@ -213,6 +251,11 @@ def main():
     p.add_argument("--trials", type=int, default=8)
     p.add_argument("--require-aligned-hits", action="store_true")
     p.add_argument("--check-driver", action="store_true")
+    p.add_argument(
+        "--allow-sampled-stops",
+        action="store_true",
+        help="secondary analysis only, keep sampled replies which ended naturally and count actual tokens",
+    )
     p.add_argument("--check-prompts", type=Path)
     args = p.parse_args()
     tok = None
@@ -227,6 +270,7 @@ def main():
         args.tokens,
         aligned=args.require_aligned_hits,
         tokenizer=tok,
+        allow_sampled_stops=args.allow_sampled_stops,
     )
     if args.check_driver:
         require(result["driver_sha256"] == driver_hash(), "client source changed")

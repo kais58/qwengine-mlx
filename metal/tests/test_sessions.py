@@ -112,6 +112,22 @@ class SessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unpaired"):
             replay_sessions.compare(original, replays, engine)
 
+    def test_secondary_analysis_charges_actual_tokens_for_a_natural_stop(self):
+        data = trial(1, 1)
+        short = deepcopy(data)
+        short[2]["requests"][1].update(tokens=468, total=21468, finish="stop")
+        with self.assertRaises(ValueError):
+            check(short, 1, 672)
+        result = compare(data, short, 1, 672, allow_sampled_stops=True)
+        self.assertEqual(result["all"]["candidate"]["tokens"], 54 * 672 - 204)
+        self.assertEqual(result["all"]["candidate"]["natural_stops"], 1)
+        self.assertLess(result["all"]["median_ratio"], 1)
+        for wave, finish in ((2, "length"), (2, "tool_calls"), (0, "stop")):
+            bad = deepcopy(data)
+            bad[wave]["requests"][0].update(tokens=468, total=21468, finish=finish)
+            with self.subTest(wave=wave, finish=finish), self.assertRaises(ValueError):
+                check(bad, 1, 672, allow_sampled_stops=True)
+
     def test_rejects_changed_work_and_inconsistent_clocks(self):
         good = trial(1, 1)
         for key, value in (
