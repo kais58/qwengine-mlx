@@ -115,6 +115,23 @@ class HistoryClientTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_state(bad)
 
+    def test_one_worker_cache_switch(self):
+        import check_turn_mode as switch
+
+        trial = [self.generate(p) for p in suite.order(1)]
+        candidate = [self.generate(p) for p in switch.order(1)]
+        engine = sha256(b"release").hexdigest()
+        for r in candidate:
+            r["worker"] = engine
+        report = switch.compare(trial, candidate, engine, trials=1)
+        self.assertEqual(report["default"]["same_original"], 50)
+        self.assertEqual(report["history"]["correct"], 49)
+        self.assertEqual(report["default"]["median_50_replies_ms"], 9.495)
+        self.assertEqual(switch.order(2), ("history", "default"))
+        candidate[0]["rows"] = candidate[1]["rows"]
+        with self.assertRaisesRegex(ValueError, "checkpoint positions changed"):
+            switch.compare(trial, candidate, engine, trials=1)
+
     def test_reject_inconsistent_overall_answer_digest(self):
         row = self.generate("original", exact=True)
         validate(row, 1, "original", ORIGINAL)
