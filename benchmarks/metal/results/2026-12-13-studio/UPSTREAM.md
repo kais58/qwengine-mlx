@@ -30,6 +30,8 @@ A [later change to JSON whitespace](https://github.com/totally-tim/qwengine-dual
 
 The [public benchmark report at 5f24fcf](https://github.com/totally-tim/qwengine-dual-sparks/commit/5f24fcfcdeb0d31aec2b7b6b170ab03e119bf9cf) uses a [separate client](https://github.com/claidler/qwen4-35b-a3b-dgx-spark/blob/ee317684887a06d1b357a7f11bbb6fb6eb44e5cc/bench_qwen4.py). The [Mac driver](../../spark_suite.py) runs that exact client, captures the streams in memory, then checks the replies and usage after timing. [Compare](../../compare_spark.py) the two builds within each of eight pairs. Its single-stream clock ends at the last content event. The concurrent rate covers the entire group.
 
+In [36ffce0](https://github.com/totally-tim/qwengine-dual-sparks/commit/36ffce01402e4e2e932ef54fb612693a4d4f491d), the profiler started using the server’s own dispatch decisions. Our [path check](../../check_attention_paths.py) observes the index, cache update and attention calls on a fresh HTTP worker. This distinguishes a forced component comparison from the code paths taken by a request. The observer leaves the engine modules in place and does no timing.
+
 ## How to interpret the tests
 
 A correct file requires all expected bytes, including unchanged lines. An answer that matches ordinary decoding can still fail the task. A cache hit saves time reading the input. Token generation speed measures a different part of the request. For this reason the HTTP tests retain the first event and the end of the stream, and the [restart comparison](../../compare_restarts.py) disables the prompt cache entirely.
