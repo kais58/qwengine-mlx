@@ -50,8 +50,12 @@ def continuation(tokenizer, messages, tail):
     return result
 
 
-def run(client, *, length=16384, with_stream=False):
+def run(client, *, length=16384, with_stream=False, two_steps=False):
     tails = (192, 0, 192) if with_stream else (513, 0, 513)
+    if two_steps:
+        if not with_stream:
+            raise ValueError("two steps require an active decoder")
+        tails = (512, 257, 384)
     for trial, tail in enumerate(tails):
         prefix = f"turn/{trial}"
         history, keys = client.ledger(4096, 4801 + trial, question=QUESTION)
@@ -128,5 +132,14 @@ if __name__ == "__main__":
         action="store_true",
         help="Use three clients and 192-token tails",
     )
+    parser.add_argument(
+        "--two-steps",
+        action="store_true",
+        help="Use three clients with 512, 257 and 384 unread tokens",
+    )
     args = parser.parse_args()
-    run(Run(args), with_stream=args.with_stream)
+    run(
+        Run(args),
+        with_stream=args.with_stream or args.two_steps,
+        two_steps=args.two_steps,
+    )

@@ -118,6 +118,12 @@ On a fresh worker using the combined matching profile with the usual 1,024-token
 
 The client seeds a 4,096-token checkpoint. It starts an unrelated 16K-token request and, one second later, sends a question using the saved state. Two trials add 513 prompt tokens and one repeats the seed. All three responses in each trial must include the three generated ledger values. Compare time to first content and total latency separately for the long scan and the short reply. Begin with an empty prompt cache for each server. For a second comparison with a live stream, start both servers in turn with `--max-running 3`, add `--batch-cached-turns` only on the second server, and add `--with-stream` to the client command. Choose a separate output file. These trials ask for 192 more prompt tokens or none, since the worker reads 256 at a time when batching.
 
+To check a continuation that needs two 256-token steps, run this on both batched workers with empty caches. Choose a different output path each time. The three trials have 512, 257 and 384 tokens of unread input. Check the longest gap in the existing stream as well as time to first content in the cached reply.
+
+```bash
+.venv/bin/python benchmarks/metal/cached_turn.py --tokenizer "$CHECKPOINT" --two-steps --output split.jsonl
+```
+
 See [the measured times and costs for the older client](results/2026-12-13-studio/CACHED.md). With the HTTP worker stopped, this separate check cancels a paused reader, an active reply and queued requests. It verifies the output tokens after retrying.
 
 ```bash

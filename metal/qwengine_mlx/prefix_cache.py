@@ -206,32 +206,33 @@ def learn_branches(worker, *, record=False, tokenizer=None):
         worker._prefill_chunk = prefill_with_branch
 
 
-def _warm_tail(index, head, candidate, step):
+def _warm_tail(index, head, candidate, limit):
     """Only move a bounded, unrelated continuation, never a cold sibling."""
     tokens = candidate.request.tokens
     end = len(tokens) - 1
     # Leave room for the suspended prompt. Even a cache hit can allocate
     # another copy of the working KV state as the continuation grows.
     if end <= 0 or end > 32768 or candidate.max_tokens > 64:
-        return False
+        return None
     hit = index.search(None, tokens[:-1])
     prefix = hit.exact or hit.shorter
     if not prefix:
-        return False
+        return None
     tail = end - len(prefix)
     remaining = len(head.request.tokens) - 1 - head.num_prefilled
-    if tail > min(step, 1024) or 2 * tail >= remaining:
-        return False
+    if tail > limit or 2 * tail >= remaining:
+        return None
     # A checkpoint the current scan has just produced must not let an
     # unstarted sibling overtake it.
-    return head.request.tokens[: len(prefix)] != prefix
+    return tail if head.request.tokens[: len(prefix)] != prefix else None
 
 
 def allow_cached_turn(worker):
     """Give one cached reply a turn during a long scan (upstream 5a9c4ec).
 
-    MLX has a single prefill slot. Finish the entire borrowed prefill in
-    one step, then restore the scan before the worker next takes commands.
+    The opt-in batched path can also split a short continuation across
+    two steps, as in 3167f67. MLX decodes after every prefill step. Put
+    one scan step between the two parts and restore the scan each time.
     The ordinary decoder still owns admission, cancellation and cleanup.
     """
     store = worker._cache_store
@@ -239,17 +240,34 @@ def allow_cached_turn(worker):
         return
     prefill = worker._prefill_step
     step = worker._config.prefill_step_size
-    promoted = None
+    limit = min(step, 1024)
+    if worker._config.decode_concurrency > 1:
+        limit = max(limit, min(2 * step, 512))
+    promoted = pending = None
+    scan_due = False
     examined = -1
 
     def schedule():
-        nonlocal promoted, examined
+        nonlocal promoted, pending, scan_due, examined
         # The borrowed reply may occupy the only available decode slot.
         # Do not allow the older prefill to enter a full decode batch.
         if worker._decoding.is_full:
             return
         head = worker._prefilling
         waiting = worker._waiting
+        if pending is not None:
+            # Keep only a handle across steps. The queued generation and
+            # its partial cache can be cancelled between any two steps.
+            candidate = worker._generations.get(pending)
+            if candidate is None:
+                pending = None
+            elif scan_due and head is not None:
+                scan_due = False
+                return prefill()
+            else:
+                pending = None
+                finish_turn(candidate, head, resume=True)
+                return
         if (
             head is None
             or not waiting
@@ -260,24 +278,45 @@ def allow_cached_turn(worker):
             return prefill()
         # MLX assigns increasing handles. Classify each request once, so
         # later checkpoints cannot change its priority mid-scan.
+        selected = None
         for candidate in waiting:
             if candidate.handle <= examined:
                 continue
             examined = candidate.handle
-            if _warm_tail(store._trie, head, candidate, step):
+            tail = _warm_tail(store._trie, head, candidate, limit)
+            if tail is None:
+                continue
+            # Prefer a single step, then the oldest two-step request.
+            if tail <= step:
+                selected = candidate
                 break
-        else:
+            if selected is None:
+                selected = candidate
+        if selected is None:
             return prefill()
 
-        # No other worker mutates the cache between the lookup and fetch.
-        # Leave the candidate in the queue until it is safely in decoding.
+        promoted = head.handle
+        finish_turn(selected, head, resume=False)
+
+    def finish_turn(candidate, head, *, resume):
+        nonlocal pending, scan_due
+        # Keep queue ownership until admission to the decode batch. A
+        # resumed request already has a private, partly computed cache.
         try:
-            worker._start_prefill(candidate)
+            if resume:
+                worker._prefilling = candidate
+            else:
+                worker._start_prefill(candidate)
             worker._prefill_request(candidate, step)
-            if worker._prefilling is not None:
+            if worker._prefilling is None:
+                worker._waiting.remove(candidate)
+            elif not resume and limit > step:
+                # The eligibility check required more than twice this
+                # tail in the scan. One more scan step cannot finish it.
+                pending = candidate.handle
+                scan_due = True
+            else:
                 raise RuntimeError("cached continuation exceeded its prefill turn")
-            waiting.remove(candidate)
-            promoted = head.handle
         finally:
             worker._prefilling = head
 

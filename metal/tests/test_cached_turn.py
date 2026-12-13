@@ -159,6 +159,97 @@ class WarmTests(unittest.TestCase):
         self.assertEqual(head.num_prefilled, 512)
         self.assertEqual(list(w._waiting), [too_long])
 
+    def test_decode_on_both_sides_of_borrowed_prefill(self):
+        for tail in (0, 192, 256, 257, 512):
+            with self.subTest(tail=tail):
+                w = setup(step=256, slots=3)
+                live = generation(0, [4, 5], 200)
+                w._decoding.add(live)
+                head = generation(1, [1] * 8193)
+                warm = generation(2, [2] * 4096 + [3] * (tail + 1))
+                w._cache_store.insert_cache(None, [2] * 4096, [], nbytes=1)
+                calls = []
+                original = w._prefill_request
+
+                def read(g, n):
+                    calls.append(("read", g.handle))
+                    return original(g, n)
+
+                def decode():
+                    calls.append(("decode", *sorted(g.handle for g in w._decoding)))
+                    return []
+
+                w._prefill_request = read
+                w._decoding.decode = decode
+                w._decoding.remove_dropped = lambda: []
+                queue(w, head)
+                w._step()
+                queue(w, warm)
+                w._step()
+                w._step()
+                scan = [("read", 1), ("decode", 0)]
+                expected = list(scan)
+                if tail > 256:
+                    expected += [("read", 2), ("decode", 0), *scan]
+                    self.assertEqual(warm.num_prefilled, 4096 + 256)
+                    w._step()
+                    w._step()
+                expected += [
+                    ("read", 2),
+                    ("decode", 0, 2),
+                    ("read", 1),
+                    ("decode", 0, 2),
+                ]
+                self.assertEqual(calls, expected)
+                self.assertEqual(warm.num_cached, 4096)
+                self.assertEqual(warm.num_computed, tail)
+                self.assertIs(w._prefilling, head)
+                self.assertFalse(w._waiting)
+
+    def test_cancel_between_borrowed_steps(self):
+        for cancel_scan in (False, True):
+            for after_scan in (False, True):
+                with self.subTest(scan=cancel_scan, after=after_scan):
+                    w = setup(step=256, slots=3)
+                    head = generation(1, [1] * 8193)
+                    warm = generation(2, [2] * 4096 + [3] * 513)
+                    w._cache_store.insert_cache(None, [2] * 4096, [], nbytes=1)
+                    for g in (head, warm):
+                        queue(w, g)
+                    w._prefill_step()
+                    w._prefill_step()
+                    if after_scan:
+                        w._prefill_step()
+                    self.assertEqual(warm.num_prefilled, 4352)
+                    self.assertEqual(list(w._waiting), [warm])
+                    w._cancel(head.handle if cancel_scan else warm.handle)
+                    w._prefill_step()
+                    self.assertFalse(w._waiting)
+                    if cancel_scan:
+                        self.assertIsNone(w._prefilling)
+                        self.assertEqual(w._decoding, {warm})
+                        self.assertEqual(warm.num_computed, 512)
+                        self.assertEqual(warm.num_cached, 4096)
+                    else:
+                        self.assertIs(w._prefilling, head)
+                        self.assertFalse(w._decoding)
+                        self.assertEqual(warm.num_prefilled, 4352)
+                        self.assertEqual(head.num_prefilled, 768 if after_scan else 512)
+
+    def test_two_step_limits_and_scan_progress(self):
+        for slots, tail, length in ((1, 257, 4096), (3, 513, 4096), (3, 512, 1280)):
+            w = setup(step=256, slots=slots)
+            head = generation(1, [1] * (length + 1))
+            warm = generation(2, [2] * 4096 + [3] * (tail + 1))
+            w._cache_store.insert_cache(None, [2] * 4096, [], nbytes=1)
+            for g in (head, warm):
+                queue(w, g)
+            for _ in range(3):
+                w._prefill_step()
+            self.assertEqual(head.num_prefilled, 768)
+            self.assertEqual(warm.num_prefilled, 0)
+            self.assertEqual(list(w._waiting), [warm])
+
     def test_failure_is_still_owned_by_the_queue(self):
         w = setup()
         head = generation(0, [1] * 8193)
