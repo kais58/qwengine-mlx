@@ -1,6 +1,6 @@
 # qwengine-mlx for Apple Silicon
 
-Run Qwen4-35B-A3B locally on a Mac Studio through the terminal or an OpenAI-compatible HTTP endpoint. The Mac backend uses a 4-bit MLX checkpoint. Metal kernels port qwengine’s per-layer n-gram embedding lookup and four-stream gated residual mixing. MLX-LM handles the quantized projections, Gated DeltaNet, sparse attention, mixture of experts, tokenization and generation.
+Run Qwen4-35B-A3B locally on a Mac through the terminal or an OpenAI-compatible HTTP endpoint. The Apple Silicon backend combines the 4-bit MLX checkpoint with Metal kernels for n-gram embeddings, residual mixing, Gated DeltaNet, expert selection and sparse attention. The optional single-stream decoder can verify many proposed tokens in one target pass.
 
 ## Install and chat
 
@@ -37,7 +37,7 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 17 + 25?"}],"temperature":0,"max_tokens":32}'
 ```
 
-The server listens on loopback and admits one decoding request at a time by default. It provides `/health`, `/v1/models` and streaming chat completions (`"stream":true`). The Mac port targets text inference on one GPU. Vision, DFlash2, recurrent-depth adapters and the DGX metrics interface are outside this backend. An opt-in benchmark server adds constrained JSON and named or required tool selection. [Mac Studio benchmark results and setup](benchmarks/metal/results/2026-12-08-equivalents/)
+The server listens on loopback and admits one decoding request at a time by default. It provides `/health`, `/v1/models` and streaming chat completions (`"stream":true`). The Mac port targets text inference on one GPU. Vision, recurrent-depth adapters and the DGX metrics interface are outside this backend. An [opt-in benchmark server](benchmarks/metal/results/2026-12-08-equivalents/) adds constrained JSON and named or required tool selection.
 
 For reasoning-enabled chat, the server and CLI give the model up to one quarter of its completion allowance for thinking, capped at 2,048 tokens by default. If the model is still thinking at that point, the decoder emits Qwen’s closing token and continues the same response. Natural early closure leaves more space for the answer. The closing token counts toward the completion limit.
 
@@ -45,9 +45,29 @@ For example, send `"reasoning_effort":"high","max_tokens":8192,"thinking_budget"
 
 The server processes up to 1,024 prompt tokens per step with one active decoder. Configuring `--max-running` above one selects 256-token prefill steps by default. The `--prefill-step-size` option overrides either setting. It can keep up to eight prompt checkpoints under a shared 4 GiB budget, so interleaved chats can reuse their prefixes. The budget applies to retained checkpoints. Active requests and model weights use additional memory. Set `--prefill-step-size`, `--prompt-cache-entries` and `--prompt-cache-mib` to tune these limits. The CLI keeps chat history but renders and processes it again each turn.
 
+## Faster generation on a 64 GB M4 Max
+
+For ordinary generation with the M4 Max kernels, add `--ple gpu`. To use the combined profile tested on file edits and open-ended generation, run one of these commands.
+
+```bash
+.venv/bin/qwengine-serve --port 8080 --ple gpu --max-running 1 \
+  --prompt-cache-entries 32 --prompt-cache-mib 16384 \
+  --prompt-lookup 768 --dflash
+
+.venv/bin/qwengine-cli --ple gpu --greedy --stats --max-new 512 \
+  --prompt-lookup 768 --dflash --prompt "Write a Python LRU cache with expiry."
+```
+
+- **Editing an existing file.** Use `--prompt-lookup` alone for a smaller memory footprint. It proposes continuations from the current prompt and can learn repeated substitutions. Put a shared document before the question to let the server reuse more of its prefill. The default maximum block is 768 rows. Try `--prompt-lookup 384` for shorter pauses between bursts of streamed text.
+- **Generating new code or JSON.** Add `--dflash` to download the pinned [DFlash2 draft](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8) on first use. For offline operation, use `--dflash-dir /path/to/draft` with its `config.json` and `model.safetensors`. The draft shares the target's 248,320-token output head. It ranks candidates on Metal, then the target checks every proposed token against the full vocabulary. `--draft-width` sets the maximum number of target rows per neural proposal, from 2 to 8.
+- **Matching greedy answers.** Use `--match-greedy` or send `"match_greedy":true` with `"temperature":0`. On the supported M4 Max this keeps single-token reduction order, including BF16 ties. It adapts the neural verification width to draft confidence and limits both kinds of proposal to eight rows, which trades away much of the speed on long copies. Other devices and non-greedy requests use the ordinary decoder in this mode. Compare from the same prompt state. Reusing a different checkpoint can change the result.
+- **Disabling speculation.** Omit both proposal options, or send `"speculative":false` in a chat request to bypass speculative decoding on a running server. Checking several positions together changes floating-point rounding and can change an entire answer. The switch selects the ordinary decoder and still permits reuse of shared prompt states.
+
+Both proposal sources require GPU-resident embeddings and one active decoder. The CLI also requires `--greedy`. The server can sample and falls back to ordinary decoding for log probabilities, XTC, incompatible logits processors, requests below 32 output tokens, tool calls capped at 128 tokens or fewer, replies under 256 tokens to prompts over 2,048 tokens, and requests whose input plus output allowance exceeds 32,768 tokens. The normal 131,072-token context remains available. Neural proposals pause when too few agree with the target. On long greedy replies the decoder can try again with recent context.
+
 ## Mac Studio measurements
 
-On the 64 GB M4 Max, the GPU-resident HTTP server streams a median **102.4 generated tokens/s**, up from 83.1 across 18 short-prompt runs. Larger Metal command buffers speed up serial generation through 32,768 active tokens. Longer contexts use the native MLX settings. [Decode benchmarks and raw runs](benchmarks/metal/results/2026-12-08-decode/)
+The [M4 Max comparison](benchmarks/metal/results/2026-12-12-studio/) measured **92.40 to 1,194.82 tokens/s** on 18 cold file edits, a **12.93×** decode gain and **7.94×** whole-request gain. All 18 matched the expected files. On open-ended requests the median rose from **102.33 to 185.77 tokens/s** with fast verification or **145.57 tokens/s** matching greedy answers. The fast profile changed all 18 open-ended replies or reasoning traces. Expect longer pauses between bursts when copying long spans. See the [earlier baseline](benchmarks/metal/results/2026-12-08-decode/).
 
 The [answer-recovery measurements](benchmarks/metal/results/2026-12-08-answer-recovery/) compare the original empty answers with the budgeted decoder on the same Studio. The [M4 Max HTTP benchmark report](benchmarks/metal/results/2026-12-08-m4-max/README.md) covers single-stream throughput, reasoning budgets, concurrent requests, long-context retrieval, prefix retention, tool calls and structured output. The [benchmark client and run instructions](benchmarks/metal/) reproduce these workloads.
 
@@ -72,7 +92,7 @@ Long-context retrieval on the same Studio recovered three distinct passphrases n
 
 Both commands accept `--model-dir /path/to/checkpoint` for a local copy of the [4-bit text conversion](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text). The default download pins revision `a273992`. The runtime pins the [Qwen4 MLX-LM implementation](https://github.com/ml-explore/mlx-lm/pull/2140) at `7b35ab5`. The Mac backend expects the MLX tensor layout. The NVIDIA NVFP4 checkpoint belongs to the CUDA backend.
 
-Run the Metal numerical checks with `.venv/bin/python -m unittest discover -s metal/tests -v`. They exercise both prompt and single-token hash addressing, EOS boundaries, multiple batch rows, and residual mixing in BF16 and FP32.
+Run the Metal checks with `.venv/bin/python -m unittest discover -s metal/tests -v`. They cover the numerical kernels, prefix reuse, draft acceptance, rejection and state replay, stop and reasoning boundaries, benchmark accounting and the traffic proof.
 
 The original [two-Spark engine](https://github.com/totally-tim/qwengine-dual-sparks) and its results follow.
 

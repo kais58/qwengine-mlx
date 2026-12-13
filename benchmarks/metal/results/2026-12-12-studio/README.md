@@ -1,0 +1,48 @@
+# Mac Studio progress on 12–13 December 2026
+
+**File edits crossed 10× in a single stream.** The combined profile reached a median **1,194.82 tokens/s** on 18 cold edits. Open-ended generation reached **185.77 tokens/s**, or **145.57 tokens/s** when matching the original greedy replies. The 10× open-ended target is 1,023.33 tokens/s.
+
+The reference is [06a7e62](https://github.com/kais58/qwengine-mlx/commit/06a7e6215fb47967278319009af75f879f9f3d70). The candidate is [ba3bdbb](https://github.com/kais58/qwengine-mlx/commit/ba3bdbb912e0cd3b8972759467163aad3e97c66d). Both ran the same [4-bit Qwen4-35B-A3B checkpoint](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text/tree/a273992c21ffb7ce7fdfd67c360a6497d5bb364f) on a 40-core M4 Max with 64 GB of unified memory. The server used GPU-resident embeddings, a single decoder, 1,024-token prefill chunks, a 131,072-token context and at most 32 prompt checkpoints in 16 GiB.
+
+## Paired HTTP results
+
+| Single-stream workload | Identical | Before tok/s | After tok/s | Gain | Before s | After s | Wall gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold file edits | 18/18 | 92.40 | 1,194.82 | 12.93× | 22.068 | 2.780 | 7.94× |
+| Changes after a shared file | 8/8 | 92.73 | 1,264.02 | 13.63× | 21.365 | 1.566 | 13.64× |
+| New text, ordinary kernels | 18/18 | 102.33 | 129.88 | 1.27× | 3.785 | 2.975 | 1.27× |
+| New text, matching greedy | 18/18 | 102.33 | 145.57 | 1.42× | 3.785 | 2.743 | 1.38× |
+| New text, fast verification | 0/18 | 102.33 | 185.77 | 1.82× | 3.785 | 2.126 | 1.78× |
+| Larger contexts, automatic fallback | 6/6 | 83.16 | 108.44 | 1.30× | 3.213 | 2.593 | 1.24× |
+
+The rate is the median of `(completion_tokens − 1) / (stream_end − first_nonempty_event)`. The wall columns give median seconds from request submission to stream termination, including prompt processing. Both figures exclude initial model loading. Each gain is the ratio of medians. Identical answers have the same text, reasoning digest, token counts and finish reason.
+
+- **Edits** used six real source files and twelve seeded Python files. All 18 had zero cached prompt tokens, matched their independently generated targets and exceeded 10× decode speed. The smallest gain was 10.52×. The largest gap between bursts of output grew from 39 to 569 ms. The separate eight follow-ups benefited from a shared prompt.
+- **New text** used code, JSON and prose prompts with reasoning off and high, three repeats each and 384 tokens per response. Checking multiple rows changes floating-point rounding. The fast profile changed the answer or reasoning on every one of these prompts. On a longer prose test it returned 16 paragraphs when asked for eight.
+- **Long context** used three ledger sizes, each cold and warm. All six requests recovered all three keys. At 127,869 input tokens, cached decode rose from 60.63 to 91.73 tokens/s. Cold request time fell from 92.00 to 80.69 seconds.
+- **Concurrent clients** were measured separately at [5de4dac](https://github.com/kais58/qwengine-mlx/commit/5de4dacfc3e33924e00ae38731f6bd22a296bec6). At 96 clients, aggregate throughput including queueing and prefill rose from 407.53 to 429.83 tokens/s. The median stream rose from 5.42 to 5.70 tokens/s.
+
+## Changes and remaining limits
+
+Metal now combines recurrent and residual operations, shares expert weights across short blocks and keeps sparse attention reductions independent across requests. The combined profile uses `--prompt-lookup 768 --dflash`. The full target checks each prediction. Matching mode adds `--match-greedy` and adapts the number of rows it verifies. On two additional sets of nine 512-token assignments, adaptive verification beat fixed-width verification on all 18 with the same greedy answers.
+
+The measured speeds are **not absolute hardware limits**. [The weight model](../../traffic.py) and [independent checker](../../check_bound.py) can certify the minimum transfer cost for a specified set of routes, forecast lengths, cache credits and allowed blocks. They cannot exclude a different predictor, representation or algorithm. [The timing experiment](../../verify_schedule.py) separately computes an exact optimum for a measured table of blocking operations.
+
+This checkpoint includes upstream work through [1aa5bbd](https://github.com/totally-tim/qwengine-dual-sparks/commit/1aa5bbd). Experiments with [3f582f4](https://github.com/totally-tim/qwengine-dual-sparks/commit/3f582f4), which skips masked vocabulary tiles, are separate from these timings.
+
+## Verify the paired data
+
+From a full clone, point `CHECKPOINT` at the pinned local model directory. Omit `--check-edits` to compare the captured streams without the tokenizer.
+
+```bash
+b=benchmarks/metal
+r="$b/results/2026-12-12-studio"
+.venv/bin/python "$b/compare_speed.py" --require-checked \
+  --before "$r/before.jsonl.gz" "$r/edits-before.jsonl.gz" \
+  --after "$r/verified.jsonl.gz" "$r/edits-verified.jsonl.gz" \
+  --check-edits "$CHECKPOINT"
+.venv/bin/python "$b/compare_speed.py" --require-checked \
+  --before "$r/before.jsonl.gz" --after "$r/ordinary.jsonl.gz"
+```
+
+The matching profile's [18 short streams](precision.jsonl.gz) use the same case IDs as the non-context rows in [the reference](before.jsonl.gz). The [adaptive](hold-adaptive.jsonl.gz), [fixed](hold-fixed.jsonl.gz) and [ordinary](hold-ordinary.jsonl.gz) worker trials include acceptance counts, token usage and answer hashes. The [concurrent reference](distinct-before.jsonl.gz) and [candidate](distinct-after.jsonl.gz) each contain 201 distinct cold requests.

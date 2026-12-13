@@ -1,5 +1,7 @@
 # Qwen4 HTTP benchmark suite
 
+The [single-client M4 Max study](results/2026-12-12-studio/) includes the commands for the ordinary, DFlash2 and prompt-lookup runs. Its `compare_speed.py` keeps timing through stream termination, including the last chunk and usage, and rejects mismatched token counts or incorrect file edits. The earlier `summarize.py` reports below stop at the last nonempty event.
+
 The workload matrix follows the [two-Spark report at 568aa0f](https://github.com/totally-tim/qwengine-dual-sparks/blob/568aa0ff2a5ef2f657e7cb37a0e37305626577df/README.md#measured-results). That revision contains the C++ engine benchmark and schema fixtures. We recreated the HTTP workloads from the published descriptions. The prompts, client, precision, cache, number of devices and speculative decoding differ between platforms.
 
 The [initial Studio run](results/2026-12-08-m4-max/) used the server at `ce5961c`; the matching client is at `d2b1f67`. The [answer-recovery run](results/2026-12-08-answer-recovery/) repeats the empty-answer cases with the new thinking budget and mixed-load prefill defaults.
