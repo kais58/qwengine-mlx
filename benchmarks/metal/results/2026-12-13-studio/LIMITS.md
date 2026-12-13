@@ -4,6 +4,8 @@
 
 This is an exact result for a finite table of operations. The timings alone cannot establish a universal speed limit for the Mac Studio. Faster implementations, overlap between operations, saved responses and different first-event timing all change the problem. The [whole-file measurements](RELEASE.md) already exceed 10× with the fast setting. They use different arithmetic, much wider blocks and long passages available in the prompt.
 
+We also [lifted the 128-position limit](EXTENDED.md) on two different prefixes. The best tested widths reached 688.42 and 637.13 positions/s. Those experiments use a newer verifier and longer supplied inputs.
+
 ## What was measured
 
 The M4 Max ran the [matching verifier](https://github.com/kais58/qwengine-mlx/commit/3fba9dc17220579bf64291532a6448c9c3ed6cc3) on the pinned Q4 model with MLX 0.32.5. We regenerated six ordinary 384-token answers and checked the saved answer and reasoning digests. Each trace covers one of the three prompts with either direct answers or high reasoning. The HTTP baseline repeats each combination three times.
