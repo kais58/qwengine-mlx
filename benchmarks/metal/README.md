@@ -162,7 +162,7 @@ The comparison checks full text, prompt and output lengths, termination,
 zero cache hits and draft and lookup accounting. The output includes model
 answers. Only publish synthetic runs.
 
-The default `--draft-head full` scores all 248,320 tokens. To isolate the effect of including prompt tokens on a small draft head, repeat the second command with `--draft-head short` or `--draft-head supplemented`, giving each run a different output path. Both start with the first 49,120 token IDs and 32 reserved IDs. The second includes up to 512 additional IDs from this prompt. This experiment uses token ID order. The parent project uses its own frequency shortlist. The target continues to score the entire vocabulary in every case.
+The default `--draft-head full` scores all 248,320 tokens. To isolate the effect of including prompt tokens on a small draft head, repeat the second command with `--draft-head short` or `--draft-head supplemented`, giving each run a different output path. Both start with the first 49,120 token IDs and 32 reserved IDs. The second includes up to 512 additional IDs from this prompt. This matches the [upstream DFlash fallback](https://github.com/totally-tim/qwengine-dual-sparks/blob/ce2e04228076447fa83beb9ea6ecd86f8845803e/src/model/runtime.cpp#L123-L156) on two GPUs when there is no custom `draft-vocab.bin` or size override. On one GPU the upstream fallback uses 32,768 IDs. The target continues to score the entire vocabulary in every case.
 
 ## Metrics and checks
 
