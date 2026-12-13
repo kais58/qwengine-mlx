@@ -8,8 +8,10 @@ The reference is [06a7e62](https://github.com/kais58/qwengine-mlx/commit/06a7e62
 
 | Single-stream workload | Identical | Before tok/s | After tok/s | Gain | Before s | After s | Wall gain |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cold file edits | 18/18 | 92.40 | 1,194.82 | 12.93× | 22.068 | 2.780 | 7.94× |
-| Independent edits of a cached original | 8/8 | 92.73 | 1,264.02 | 13.63× | 21.365 | 1.566 | 13.64× |
+| Cold file edits, matching greedy | 18/18 | 92.40 | 268.69 | 2.91× | 22.068 | 8.238 | 2.68× |
+| Cold file edits, fast | 18/18 | 92.40 | 1,194.82 | 12.93× | 22.068 | 2.780 | 7.94× |
+| Cached original, matching greedy | 8/8 | 92.73 | 275.87 | 2.98× | 21.365 | 6.788 | 3.15× |
+| Cached original, fast | 8/8 | 92.73 | 1,264.02 | 13.63× | 21.365 | 1.566 | 13.64× |
 | New text, ordinary kernels | 18/18 | 102.33 | 129.88 | 1.27× | 3.785 | 2.975 | 1.27× |
 | New text, matching greedy | 18/18 | 102.33 | 145.57 | 1.42× | 3.785 | 2.743 | 1.38× |
 | New text, fast verification | 0/18 | 102.33 | 185.77 | 1.82× | 3.785 | 2.126 | 1.78× |
@@ -17,7 +19,7 @@ The reference is [06a7e62](https://github.com/kais58/qwengine-mlx/commit/06a7e62
 
 The rate is the median of `(completion_tokens − 1) / (stream_end − first_nonempty_event)`. The wall columns give median seconds from request submission to stream termination, including prompt processing. Both figures exclude initial model loading. Each gain is the ratio of medians. Identical answers have the same text, reasoning digest, token counts and finish reason.
 
-- **Cold file edits** started with the model loaded and zero cached prompt tokens. The [client](../../edit_suite.py) sent a change request followed by the full original file. One example renames `row_ids` to `ngram_rows` in both the definition and the call. All six real source files and twelve seeded Python files matched their independently generated targets. Each exceeded 10× decode speed. The smallest gain was 10.52×. The longest pause between bursts grew from 39 to 569 ms.
+- **Cold file edits** started with the model loaded and zero cached prompt tokens. The [client](../../edit_suite.py) sent a change request followed by the full original file. One example renames `row_ids` to `ngram_rows` in both the definition and the call. All six real source files and twelve seeded Python files matched their independently generated targets. Every edit exceeded 10× decode speed in fast mode. The smallest fast-mode gain was 10.52×. The longest pause between bursts grew from 39 to 569 ms.
 - **Independent edits of a cached original** put the file first and the instruction last. Six requests per file each started from the same original. The first two let the engine identify the shared prefix. The table reports the next four per file. The new engine reused 1,493 input tokens for `backend.py` or 2,337 for `download_model.py`, about 98–99% of each prompt. The original engine recorded zero cache hits. All eight instructions were different. Each response had to reproduce the whole file with only the requested change.
 - **What counts as output** includes every unchanged line in both tests. The decoder can propose a long run of tokens from the input and check it in one pass. Prompt caching separately reduces time spent reading the file. These results describe full-file rewrites with small substitutions. A short patch or new implementation has much less text to copy.
 - **New text** used code, JSON and prose prompts with reasoning off and high, three repeats each and 384 tokens per response. Checking multiple rows changes floating-point rounding. The fast profile changed the answer or reasoning on every one of these prompts. On a longer prose test it returned 16 paragraphs when asked for eight.
@@ -47,4 +49,4 @@ r="$b/results/2026-12-12-studio"
   --before "$r/before.jsonl.gz" --after "$r/ordinary.jsonl.gz"
 ```
 
-The matching profile's [18 short streams](precision.jsonl.gz) use the same case IDs as the non-context rows in [the reference](before.jsonl.gz). The [adaptive](hold-adaptive.jsonl.gz), [fixed](hold-fixed.jsonl.gz) and [ordinary](hold-ordinary.jsonl.gz) worker trials include acceptance counts, token usage and answer hashes. The [concurrent reference](distinct-before.jsonl.gz) and [candidate](distinct-after.jsonl.gz) each contain 201 distinct cold requests.
+The [matching edit run](edits-precision.jsonl.gz) includes the same 18 cold edits and all twelve independent changes. The matching profile's [18 short streams](precision.jsonl.gz) use the same case IDs as the non-context rows in [the reference](before.jsonl.gz). The [adaptive](hold-adaptive.jsonl.gz), [fixed](hold-fixed.jsonl.gz) and [ordinary](hold-ordinary.jsonl.gz) worker trials include acceptance counts, token usage and answer hashes. The [concurrent reference](distinct-before.jsonl.gz) and [candidate](distinct-after.jsonl.gz) each contain 201 distinct cold requests.
