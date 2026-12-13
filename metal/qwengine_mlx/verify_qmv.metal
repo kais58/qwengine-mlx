@@ -24,7 +24,9 @@ float partial[ROWS][2] = {};
 #pragma clang loop unroll(disable)
 for (uint start = 0; start < K; start += 32 * E) {
     uint col = start + lane * E;
-    float decoded[2][E];
+    // All sixteen possible nibbles are exact in half. Keep activations,
+    // scale, bias and accumulation in float for the single-row reduction.
+    half decoded[2][E];
     float scale[2], bias[2];
     #pragma unroll
     for (uint f = 0; f < 2; ++f) {
