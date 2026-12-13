@@ -1,7 +1,7 @@
 """Audit fixed-length greedy answers and target work on an isolated MLX worker.
 
-The nine assignments, numbering and accounting test come from check_spec.py
-in totally-tim/qwengine-dual-sparks at 6ad31f5 (Apache-2.0). The MLX worker
+The assignments, numbering and accounting test come from check_spec.py
+in totally-tim/qwengine-dual-sparks at ab5085e (Apache-2.0). The MLX worker
 has no TP2 metrics endpoint. Count admissions, steps and verified rows at
 the worker instead. This is a correctness test, separate from timed HTTP.
 """
@@ -45,14 +45,24 @@ TASKS = (
     "Generate a valid JSON array covering 160 instrument rentals for a fictional music school, "
     "ordered by an integer rental_id beginning with 934. For each provide the instrument, "
     "student, integer weeks, weekly price, and a short inspection note. Only print JSON.",
+    "川沿いの古い駅を地域の図書館に改修する計画について、日本語で六千字の報告書を書いてください。"
+    "保存する建具、採光、雨の日の動線、子どもの読書室の設計を具体的に説明してください。",
+    "বাংলায় তিন হাজার শব্দের একটি ভ্রমণকাহিনি লেখো। বর্ষার শুরুতে নদীপথে ঢাকা থেকে "
+    "বরিশাল যাওয়ার সময় নৌকার মাঝি, একজন শিক্ষক ও একজন ফেরিওয়ালার চোখে দেখা "
+    "দৃশ্য আর তাঁদের কথোপকথন তুলে ধরো।",
+    "اكتب بالعربية مقالا من ثلاثة آلاف كلمة عن تاريخ صناعة الورق في المدن المطلة "
+    "على البحر المتوسط. تتبع مراحل صنع الورق يدويا وقدم أمثلة على الأدوات التي "
+    "استخدمها الحرفيون وعلى طرق حفظ المخطوطات.",
 )
 
 
-def prompts(trial):
+def prompts(trial, *, legacy=False):
     if type(trial) is not int or trial < 1:
         raise ValueError("expected a positive trial")
+    # The upstream trial ID includes the size of the prompt set.
+    tasks = TASKS[:9] if legacy else TASKS
     return [
-        f"Assignment {trial * len(TASKS) + i}. {task}" for i, task in enumerate(TASKS)
+        f"Assignment {trial * len(tasks) + i}. {task}" for i, task in enumerate(tasks)
     ]
 
 
@@ -72,10 +82,11 @@ def new_counts():
     )
 
 
-def validate(rows, trial, *, speculative):
-    if len(rows) != len(TASKS):
+def validate(rows, trial, *, speculative, legacy=False):
+    expected = prompts(trial, legacy=legacy)
+    if len(rows) != len(expected):
         raise ValueError("missing or extra output")
-    for i, (prompt, row) in enumerate(zip(prompts(trial), rows, strict=True)):
+    for i, (prompt, row) in enumerate(zip(expected, rows, strict=True)):
         work = row["work"]
         if not (
             work.keys() == new_counts().keys()
@@ -108,15 +119,17 @@ def validate(rows, trial, *, speculative):
             raise ValueError(f"no neural proposals at task {i}")
 
 
-def compare(reference, rows, trial):
-    validate(reference, trial, speculative=False)
-    validate(rows, trial, speculative=True)
+def compare(reference, rows, trial, *, legacy=False):
+    validate(reference, trial, speculative=False, legacy=legacy)
+    validate(rows, trial, speculative=True, legacy=legacy)
     for i, (a, b) in enumerate(zip(reference, rows, strict=True)):
         if a["prompt"] != b["prompt"] or a["answer_sha256"] != b["answer_sha256"]:
             raise ValueError(f"greedy text or prompt length changed at task {i}")
 
 
-async def collect(checkpoint, draft, trial, lookup=0, *, match_greedy=False):
+async def collect(
+    checkpoint, draft, trial, lookup=0, *, match_greedy=False, legacy=False
+):
     import mlx.core as mx
     from mlx_lm.server_v2.chat.rendering import from_messages
     from mlx_lm.server_v2.settings import EngineConfig
@@ -177,7 +190,7 @@ async def collect(checkpoint, draft, trial, lookup=0, *, match_greedy=False):
         ):
             for text in [
                 "Warm-up. Write at length about violin making.",
-                *prompts(trial),
+                *prompts(trial, legacy=legacy),
             ]:
                 warm = not rows and text.startswith("Warm-up.")
                 counts = new_counts()
@@ -234,7 +247,7 @@ async def collect(checkpoint, draft, trial, lookup=0, *, match_greedy=False):
                 )
     finally:
         await engine.close()
-    validate(rows, trial, speculative=draft is not None)
+    validate(rows, trial, speculative=draft is not None, legacy=legacy)
     return rows
 
 
@@ -245,9 +258,14 @@ if __name__ == "__main__":
     p.add_argument("--reference", type=Path)
     p.add_argument("--prompt-lookup", type=int, default=0)
     p.add_argument("--match-greedy", action="store_true")
+    p.add_argument(
+        "--legacy-nine",
+        action="store_true",
+        help="Reproduce the nine assignments and trial numbering at 6ad31f5",
+    )
     p.add_argument("--trial", type=int, default=1)
     args = p.parse_args()
-    prompts(args.trial)
+    prompts(args.trial, legacy=args.legacy_nine)
     if args.reference and not args.dflash_dir:
         p.error("--reference requires --dflash-dir")
     if args.match_greedy and not args.dflash_dir:
@@ -258,7 +276,7 @@ if __name__ == "__main__":
         p.error("--prompt-lookup requires a draft and a width of 2 to 1024")
     if args.reference:
         ref = [json.loads(line) for line in args.reference.read_text().splitlines()]
-        validate(ref, args.trial, speculative=False)
+        validate(ref, args.trial, speculative=False, legacy=args.legacy_nine)
     answers = asyncio.run(
         collect(
             args.checkpoint,
@@ -266,6 +284,7 @@ if __name__ == "__main__":
             args.trial,
             args.prompt_lookup,
             match_greedy=args.match_greedy,
+            legacy=args.legacy_nine,
         )
     )
     for row in answers:
@@ -275,5 +294,5 @@ if __name__ == "__main__":
     )
     print(f"{len(answers)} checked requests, {rate:.2f} median tok/s", file=sys.stderr)
     if args.reference:
-        compare(ref, answers, args.trial)
+        compare(ref, answers, args.trial, legacy=args.legacy_nine)
         print("Every greedy answer matches", file=sys.stderr)

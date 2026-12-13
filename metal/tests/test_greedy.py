@@ -1,4 +1,4 @@
-"""Negative controls for the nine-prompt greedy comparison."""
+"""Negative controls for the multilingual greedy comparison."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -62,8 +62,25 @@ class GreedyChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(self.target, self.target, 2)
 
+    def test_assignment_numbers_and_legacy_trials(self):
+        current = prompts(1)
+        self.assertTrue(current[9].startswith("Assignment 21. 川沿い"))
+        self.assertTrue(current[10].startswith("Assignment 22. বাংলায়"))
+        self.assertTrue(current[11].startswith("Assignment 23. اكتب"))
+        old = prompts(2, legacy=True)
+        self.assertEqual(len(old), 9)
+        self.assertTrue(old[0].startswith("Assignment 18. "))
+        reference, target = self.reference[:9], self.target[:9]
+        with self.assertRaises(ValueError):
+            compare(reference, target, 2, legacy=True)
+        for a, b, prompt in zip(reference, target, old, strict=True):
+            a["prompt_sha256"] = b["prompt_sha256"] = digest(prompt)
+        compare(reference, target, 2, legacy=True)
+        with self.assertRaises(ValueError):
+            compare(reference, target, 2)
+
     def test_independent_text_and_prompt_digests(self):
-        self.assertEqual(len(prompts(1)), 9)
+        self.assertEqual(len(prompts(1)), 12)
         self.assertTrue(set(prompts(1)).isdisjoint(prompts(2)))
         for changed in [
             {"text": "other"},

@@ -52,6 +52,28 @@ python3 benchmarks/metal/summarize.py serial.jsonl contexts.jsonl reasoning.json
 
 Output files must be new. Each completed request is appended immediately, including failed requests. The summary also reads gzip-compressed JSONL. The raw rows record completion counts, server cache usage, finish reasons, synthetic final answers, HTTP errors, and monotonic arrival times for nonempty streaming events. Reasoning text is discarded.
 
+## Greedy comparisons
+
+On an idle M4 Max, set `DFLASH` to the local draft directory. The worker
+disables the prompt cache, warms up once and generates exactly 512 tokens
+per assignment. The default twelve prompts follow [upstream
+ab5085e](https://github.com/totally-tim/qwengine-dual-sparks/blob/ab5085e/scripts/check_spec.py).
+They include Japanese, Bengali and Arabic. Pass `--legacy-nine` to **both**
+commands to reproduce the earlier nine-prompt set, including its original
+assignment numbers. Set the same positive `--trial` on each invocation.
+
+```bash
+b=benchmarks/metal
+.venv/bin/python "$b/check_greedy.py" "$CHECKPOINT" --trial 1 > ordinary.jsonl
+.venv/bin/python "$b/check_greedy.py" "$CHECKPOINT" --trial 1 \
+  --dflash-dir "$DFLASH" --prompt-lookup 768 --match-greedy \
+  --reference ordinary.jsonl > matching.jsonl
+```
+
+The comparison checks full text, prompt and output lengths, termination,
+zero cache hits and draft and lookup accounting. The output includes model
+answers. Only publish synthetic runs.
+
 ## Metrics and checks
 
 - TTFT runs from submitting the request to the first nonempty reasoning or content event. First-answer latency runs to the first non-whitespace content. Decode tokens/s uses (server completion tokens − 1) divided by the interval from first to last nonempty event. SSE events can bundle tokens, so per-event gaps approximate user-visible streaming gaps.
