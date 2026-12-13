@@ -38,6 +38,7 @@ def trial(index, scale):
                 wave=wave,
                 task=kind,
                 temperature=temp,
+                filters=dict(top_p=0.95, top_k=20, min_p=0.0) if temp else {},
                 model="qwen4",
                 effort="low",
                 limit=672,
@@ -98,6 +99,7 @@ class SessionTests(unittest.TestCase):
                 check(bad, 1, 672)
         for field, value in (
             ("trial", 2),
+            ("filters", {"top_p": 0.95}),
             ("task", "prose"),
             ("driver_sha256", digest("other")),
         ):
@@ -105,6 +107,10 @@ class SessionTests(unittest.TestCase):
             bad[0][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check(bad, 1, 672)
+        bad = deepcopy(good)
+        bad[1]["filters"] = {}
+        with self.assertRaises(ValueError):
+            check(bad, 1, 672)
         bad = deepcopy(good)
         bad[2]["requests"][0]["cached"] = 0
         check(bad, 1, 672)

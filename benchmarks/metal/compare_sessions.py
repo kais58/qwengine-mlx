@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from statistics import median
 
-from session_suite import WIDTHS, digest, driver_hash, prompts
+from session_suite import WIDTHS, digest, driver_hash, prompts, sampling
 from summarize import pct
 
 
@@ -96,6 +96,7 @@ def check(data, trials, tokens, *, aligned=False, tokenizer=None):
                 and record["task"] == task
                 and type(record["temperature"]) in (int, float)
                 and record["temperature"] == temperature
+                and record["filters"] == sampling(temperature)
                 and len(texts) == len(rows) == WIDTHS[wave],
                 "changed benchmark layout or client",
             )

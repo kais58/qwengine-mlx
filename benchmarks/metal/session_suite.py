@@ -57,6 +57,11 @@ def archive(index):
     return "".join(lines)
 
 
+def sampling(temperature):
+    """Match upstream chat_request, including the sampled waves' filters."""
+    return dict(top_p=0.95, top_k=20, min_p=0.0) if temperature > 0 else {}
+
+
 def prompts(trial):
     if type(trial) is not int or trial < 1:
         raise ValueError("expected a positive trial number")
@@ -95,6 +100,7 @@ class Session(Run):
                 effort="low",
                 temperature=temperature,
                 barrier=barrier,
+                **sampling(temperature),
             )
             if row.get("status") != 200 or not row.get("stream_checked"):
                 raise RuntimeError(
@@ -150,6 +156,7 @@ def main():
                 task=kind,
                 effort="low",
                 temperature=temp,
+                filters=sampling(temp),
                 limit=args.tokens,
                 driver_sha256=fingerprint,
                 requests=rows,
