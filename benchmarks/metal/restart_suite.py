@@ -36,6 +36,10 @@ def requests(repo):
             for kind in ("rename", "update"):
                 messages, target = edit_case(n, i + 93, kind)
                 yield f"edits/{kind}/{n}/{i}", messages, n * 32 + 256, "off", target
+    yield from open_requests()
+
+
+def open_requests():
     for i in range(3):
         for effort in ("off", "high"):
             for kind in ("code", "prose", "json"):
@@ -96,7 +100,7 @@ class Client(Run):
 
 
 @contextmanager
-def worker(args, profile, *, cache_entries=0, cache_mib=0):
+def worker(args, profile, *, cache_entries=0, cache_mib=0, observe_dir=None):
     root = args.original if profile == "original" else args.candidate
     root = root.resolve(strict=True)
     engine = fingerprint(root)
@@ -111,12 +115,14 @@ def worker(args, profile, *, cache_entries=0, cache_mib=0):
         "    raise RuntimeError('wrong server package')\n"
         "server.main()"
     )
+    launch = ["-c", code, str(root)]
+    if observe_dir is not None:
+        observer = Path(__file__).with_name("first_event.py")
+        launch = [str(observer), "--worker", str(root), str(observe_dir)]
     command = [
         sys.executable,
         "-P",
-        "-c",
-        code,
-        str(root),
+        *launch,
         "--model-dir",
         str(args.checkpoint),
         "--host",

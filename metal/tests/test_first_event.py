@@ -1,0 +1,114 @@
+"""Exercise the client marker, work accounting and lower-bound witness."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
+from check_first_event import segments, solve  # noqa: E402
+from first_event import Marker, Monitor  # noqa: E402
+
+
+class PrefixTests(unittest.TestCase):
+    def test_marker_delivered_during_call_counts_entire_block(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row = SimpleNamespace(
+                tokens=[],
+                start=0,
+                pending=None,
+                generation=SimpleNamespace(max_tokens=6),
+            )
+            monitor = Monitor(root)
+            marker = Marker(root, 0)
+
+            def block(row, i, room, lookup):
+                marker.set()
+                row.verify = SimpleNamespace(width=5)
+                return [2, 3, 4]
+
+            def advance(row):
+                if len(row.tokens) == 1:
+                    out = monitor.observe_block(block)(row, 1, 5, False)
+                else:
+                    out = [0]
+                row.tokens.extend(out)
+                return out
+
+            run = monitor.observe_advance(advance)
+            for _ in range(4):
+                run(row)
+            steps = json.loads((root / "0.steps").read_bytes())
+            self.assertEqual(
+                [r[:5] for r in steps],
+                [
+                    [0, 1, 1, False, False],
+                    [1, 5, 3, False, False],
+                    [4, 1, 1, False, True],
+                    [5, 1, 1, False, True],
+                ],
+            )
+            with self.assertRaises(FileExistsError):
+                marker.set()
+            self.assertFalse(Marker(root, 1).path.exists())
+
+    def setUp(self):
+        self.row = dict(
+            us=[0, 100, 300],
+            steps=[
+                [0, 1, 1, False, False, 60000],
+                [1, 1, 1, True, False, 15000],
+                [2, 1, 1, True, True, 5000],
+                [3, 1, 1, False, True, 10000],
+                [4, 128, 128, False, True, 45000],
+                [132, 128, 124, False, True, 68000],
+                [256, 128, 128, False, True, 54000],
+            ],
+        )
+
+    def test_signal_during_lookahead(self):
+        possible, aligned, parts = segments(self.row)
+        self.assertEqual((possible, aligned), (3, 4))
+        self.assertEqual(
+            parts,
+            [
+                (0, 1, 60000),
+                (1, 3, 30000),
+                (4, 128, 45000),
+                (132, 124, 68000),
+                (256, 128, 54000),
+            ],
+        )
+
+    def test_missing_work_marker_reversals_and_unfinished_pipelines(self):
+        for i, j, bad in (
+            (0, 4, True),
+            (1, 1, 2),
+            (2, 0, 1),
+            (3, 4, False),
+            (3, 3, True),
+            (4, 2, 129),
+            (4, 5, 0),
+            (5, 5, 200000),
+            (6, 3, True),
+            (6, 2, 127),
+        ):
+            with self.subTest(i=i, j=j, bad=bad):
+                row = deepcopy(self.row)
+                row["steps"][i][j] = bad
+                with self.assertRaises(ValueError):
+                    segments(row)
+
+    def test_long_pipeline_can_be_reused_and_can_overrun(self):
+        cost, paths = solve({1: 10, 5: 12, 131: 17}, n=384)
+        self.assertEqual(cost[262], 34)
+        self.assertEqual(cost[264], 46)
+        self.assertEqual(cost[384], 51)
+        self.assertEqual(paths[384], (131, 131, 131))
+        for bad in ({}, {0: 2}, {384: 0}, {4: True}, {385: 2}):
+            with self.assertRaises(ValueError):
+                solve(bad)
