@@ -182,6 +182,91 @@ class AttentionTests(unittest.TestCase):
                         ).item()
                     )
 
+    def test_masked_key_and_value_changes_cannot_change_a_query(self):
+        # Upstream 623163a. The second query consumes values masked for
+        # the first. Check empty partitions as well as every partial tail.
+        mx.random.seed(623163)
+        visible = mx.array([0, 1, 127, 128, 129, 2048, 2049, 2050, 2051])
+        batch = visible.size
+        k = mx.random.normal((batch, 2, 2052, 256)).astype(mx.bfloat16)
+        v = mx.random.normal(k.shape).astype(mx.bfloat16)
+        q = mx.random.normal((batch, 16, 2, 256)).astype(mx.bfloat16)
+        tok = mx.broadcast_to(mx.arange(2052), (batch, 2, 2052))
+        keep = (tok < visible[:, None, None]) | (mx.arange(2)[None, :, None] == 1)
+        hidden = ~keep[:, None, 0, :, None]
+        ref = indexed_attention(q, k, v, tok, keep)
+        self.assertTrue(mx.isfinite(ref).all().item())
+        self.assertTrue((ref[0, :, 0] == 0).all().item())
+        for keys, values in (
+            (mx.where(hidden, 4096, k), v),
+            (k, mx.where(hidden, 16384, v)),
+        ):
+            out = indexed_attention(q, keys, values, tok, keep)
+            self.assertTrue(mx.isfinite(out).all().item())
+            self.assertTrue(
+                mx.array_equal(
+                    ref[:, :, 0].view(mx.uint16), out[:, :, 0].view(mx.uint16)
+                ).item()
+            )
+            self.assertTrue(
+                (ref[:, :, 1] != out[:, :, 1]).any(axis=(1, 2)).all().item()
+            )
+        # None of the inaccessible entries should enter a multiplication.
+        out = indexed_attention(
+            q[:, :, :1],
+            mx.where(hidden, mx.nan, k),
+            mx.where(hidden, mx.nan, v),
+            tok[:, :1],
+            keep[:, :1],
+        )
+        self.assertTrue(
+            mx.array_equal(ref[:, :, :1].view(mx.uint16), out.view(mx.uint16)).item()
+        )
+
+    def test_changed_suffix_and_truncation_keep_sparse_prefix_bits(self):
+        from qwengine_mlx.indexer import block_scores, selected_positions
+
+        mx.random.seed(623164)
+        pad = mx.array([0])
+        # Cross both top-512 selection thresholds, including the transition
+        # from one query to a wider block, with different partial tails.
+        for start, width, cut in (
+            (2048, 8, 1),
+            (8188, 8, 3),
+            (16382, 8, 1),
+            (16401, 128, 65),
+        ):
+            with self.subTest(start=start, width=width, cut=cut):
+                size = start + width
+                iq = mx.random.normal((1, 4, width, 128))
+                data = mx.random.normal((1, 1, size, 128)).astype(mx.bfloat16)
+                q = mx.random.normal((1, 16, width, 256)).astype(mx.bfloat16)
+                k = mx.random.normal((1, 2, size, 256)).astype(mx.bfloat16)
+                v = mx.random.normal(k.shape).astype(mx.bfloat16)
+
+                def run(d, keys, values, rows):
+                    length = start + rows
+                    scores = block_scores(iq[:, :, :rows], d, pad, length)
+                    pos, valid = selected_positions(scores, pad, length)
+                    result = indexed_attention(q[:, :, :rows], keys, values, pos, valid)
+                    ids = mx.where(valid[:, :cut], pos[:, :cut], -1)
+                    return ids, result[:, :, :cut].view(mx.uint16)
+
+                end = start + cut
+                prefix = run(data[:, :, :end], k[:, :, :end], v[:, :, :end], cut)
+                hidden = (mx.arange(size) >= end)[None, None, :, None]
+                for result in (
+                    run(data, k, v, width),
+                    run(
+                        mx.where(hidden, 16384, data),
+                        mx.where(hidden, -1024, k),
+                        mx.where(hidden, 4096, v),
+                        width,
+                    ),
+                ):
+                    for a, b in zip(prefix, result, strict=True):
+                        self.assertTrue(mx.array_equal(a, b).item())
+
     def test_sparse_mask_and_empty_partitions(self):
         q = mx.ones((1, 16, 1, 256), mx.bfloat16)
         k = mx.zeros((1, 2, 3072, 256), mx.bfloat16)
