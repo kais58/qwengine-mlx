@@ -349,6 +349,63 @@ class LookupTests(unittest.TestCase):
             self.assertEqual(Lookup(p, 32, tok).propose(p + [first], 1024), [])
             self.assertEqual(Lookup(p, 768).propose(p + [first], 1024), [])
 
+    def test_quoted_field_preserves_delimiters_and_internal_commas(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        for key, old, new, comma in (
+            ('"user-id"', "10", "300", ","),
+            ("'area'", '["a", "b"]', '["xyz", "b"]', ""),
+            ('"zone.甲"', "Zone(1, 2)", "Zone(10, 22)", ","),
+            ('"owner"', '"group 1"', '"group 2"', ","),
+        ):
+            with self.subTest(key=key):
+                source = (
+                    "data = {\n"
+                    + '    "note": "body",\n' * 8
+                    + f"    {key}: {old}{comma}\r\n"
+                    + "}\n"
+                )
+                instruction = f"Set {key} to {new}. Preserve all other keys."
+                prompt = tok.encode(instruction + "\n<source>\n" + source + "</source>")
+                start = len(instruction + "\n<source>\n")
+                lookup = Lookup(prompt, 768, tok)
+                lookup._edit_hints(start)
+                guess = lookup._copy(start, start + len(source), 767)
+                self.assertEqual(tok.decode(guess), source.replace(old, new))
+                self.assertEqual(prompt, lookup.prompt)
+
+    def test_ambiguous_field_changes_need_evidence(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        row = '    "slot": "value",\n'
+        for instruction, source in (
+            ('Set "slot" to "old".', row * 2),
+            ('Set "slot" to "old". Set "tier" to "new".', row),
+            ('Set "slot" to "old".', '    "slot": 1, # original\n'),
+            ('Set "slot" to "old".', 'some text with "slot" here\n'),
+            ('Set "other" to "new".', row),
+        ):
+            p = tok.encode("prefix\n" + source)
+            lookup = Lookup(p, 768, tok)
+            lookup._field_hint(7, instruction, source)
+            self.assertFalse(lookup.edits)
+
+    def test_numeric_hints_require_a_unique_whole_value(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        instruction = "Change 64_000 to 66_000.\n<input>\n"
+        for value in ("64_000", "640_000", "164_000", "64_0000", "64_000 + 64_000"):
+            source = "config\n" + "header\n" * 19 + "size = " + value + "\n"
+            lookup = Lookup(tok.encode(instruction + source + "</input>"), 128, tok)
+            lookup._edit_hints(len(instruction))
+            self.assertEqual(bool(lookup.edits), value == "64_000")
+
     def test_tagged_file_needs_a_complete_unambiguous_boundary(self):
         for text in (
             "<file>\na\n</text>",

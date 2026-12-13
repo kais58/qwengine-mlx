@@ -114,6 +114,42 @@ class Lookup:
             if old and new:
                 self._remember(pos, old, new)
 
+    def _field_hint(self, pos, instruction, source):
+        """Suggest a full value for a unique, quoted key on its own line."""
+        # Keep the key, indentation, comma and newline together. Splitting
+        # on a comma would break strings, calls and lists containing one.
+        pairs = re.findall(
+            r"""((["'])[\w.-]{1,64}\2)[ \t]+(?:to|with)[ \t]+([^\r\n]{1,128}?)"""
+            r"(?:\.(?=\s|$)|\r?\n|$)",
+            instruction,
+        )
+        if len(pairs) != 1:
+            return
+        key, _, value = pairs[0]
+        if source.count(key) != 1 or not value.strip():
+            return
+        row = re.search(
+            r"(?m)^([ \t]{0,32}"
+            + re.escape(key)
+            + r"[ \t]{0,16}:[ \t]{0,16})([^\r\n]{1,160})(\r?\n|$)",
+            source,
+        )
+        if not row:
+            return
+        prefix, previous, newline = row.groups()
+        if "#" in previous or "//" in previous:
+            return
+        comma = "," if previous.rstrip().endswith(",") else ""
+        old, new = (
+            self.tokenizer.encode(line, add_special_tokens=False)
+            for line in (
+                row[0],
+                prefix + value.strip().removesuffix(",") + comma + newline,
+            )
+        )
+        if old != new and 0 < len(old) <= 64 and 0 < len(new) <= 64:
+            self._remember(pos, old, new)
+
     def _edit_hints(self, pos):
         """A pair of inline code spans or a named replacement can suggest an edit.
 
@@ -131,7 +167,16 @@ class Lookup:
         if len(terms) == 2 and terms[0] in source and terms[1] not in source:
             self._spellings(pos, *terms)
             return
-        # Restrict unquoted hints to identifier pairs. An ordinary phrase
+        self._field_hint(pos, instruction, source)
+        numbers = re.findall(
+            r"(?<![\w.])([0-9][0-9_]{1,24})\s+(?:to|with)\s+([0-9][0-9_]{1,24})\b",
+            instruction,
+        )
+        if len(numbers) == 1:
+            old, new = numbers[0]
+            if source.count(old) == 1 and old != new:
+                self._spellings(pos, old, new)
+        # Restrict other unquoted hints to identifiers. An ordinary phrase
         # like "return the answer to me" gives no evidence of a rename.
         name = r"([A-Za-z_]\w{2,63})"
         hints = re.findall(
