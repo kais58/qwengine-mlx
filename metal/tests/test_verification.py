@@ -349,6 +349,47 @@ class LookupTests(unittest.TestCase):
             self.assertEqual(Lookup(p, 32, tok).propose(p + [first], 1024), [])
             self.assertEqual(Lookup(p, 768).propose(p + [first], 1024), [])
 
+    def test_file_rename_ignores_inline_fences_and_accepts_lowercase(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        intro = (
+            "Rename table to data. Also change result to reply. "
+            "Rename the process method and its callers to run_task."
+        )
+        source = (
+            'text = "```python ... ```"\n'
+            "def process(table):\n"
+            "    result = call(items=table)\n"
+            "    return result, table_name\n"
+        )
+        p = tok.encode(intro + "\n```python\n" + source + "```")
+        start = len(intro + "\n```python\n")
+        lookup = Lookup(p, 768, tok)
+        lookup._edit_hints(start)
+        decoded = tok.decode(lookup._copy(start, start + len(source), 767))
+        self.assertIn("def run_task(data):", decoded)
+        self.assertIn("reply = call(items=data)", decoded)
+        self.assertIn("return reply, table_name", decoded)
+        self.assertIsNone(_source_parts("```\none\n```\n```\ntwo\n```\n"))
+
+    def test_one_digit_edit_and_nonliteral_sightings(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        intro = "Change the connection cap from 7 to 4.\n```\n"
+        source = (
+            "# category-7 and version 7.1, build 170, value_7\n"
+            "count = min(7, capacity) # limit per node\n"
+        )
+        p = tok.encode(intro + source + "```")
+        lookup = Lookup(p, 768, tok)
+        lookup._edit_hints(len(intro))
+        decoded = tok.decode(lookup._copy(len(intro), len(intro) + len(source), 767))
+        self.assertEqual(decoded, source.replace("min(7", "min(4"))
+
     def test_quoted_field_preserves_delimiters_and_internal_commas(self):
         tok = SimpleNamespace(
             encode=lambda s, **kwargs: list(map(ord, s)),

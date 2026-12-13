@@ -25,6 +25,10 @@ _OPEN_TAG = re.compile(r"(?m)^<([A-Za-z_][\w.:-]{0,63})>\r?\n")
 def _source_parts(text):
     """Recognize a single fenced or line-delimited source in an instruction."""
     parts = text.split("```", 3)
+    if len(parts) > 3:
+        # Strings in the file may contain literal backticks. In that
+        # case only accept two delimiters at actual line boundaries.
+        parts = re.split(r"(?m)^```", text, maxsplit=3)
     if len(parts) == 3:
         return parts
     if len(parts) != 1:
@@ -106,7 +110,7 @@ class Lookup:
                 self._spellings(pos, a[2], b[2])
 
     def _spellings(self, pos, before, after):
-        for prefix in ("", " ", ".", "(", "["):
+        for prefix in ("", " ", ".", "(", "[", "="):
             old, new = (
                 self.tokenizer.encode(prefix + term, add_special_tokens=False)
                 for term in (before, after)
@@ -136,15 +140,25 @@ class Lookup:
         )
         if not row:
             return
-        prefix, previous, newline = row.groups()
+        previous = row[2]
         if "#" in previous or "//" in previous:
             return
         comma = "," if previous.rstrip().endswith(",") else ""
+        value = value.strip().removesuffix(",") + comma
+        self._line_hint(pos, source, *row.span(2), value)
+
+    def _line_hint(self, pos, source, start, end, value):
+        """Retokenize a unique edit with its surrounding punctuation."""
+        left = source.rfind("\n", 0, start) + 1
+        right = source.find("\n", end)
+        right = right + 1 if right >= 0 else len(source)
+        if right - left > 256:
+            return
         old, new = (
             self.tokenizer.encode(line, add_special_tokens=False)
             for line in (
-                row[0],
-                prefix + value.strip().removesuffix(",") + comma + newline,
+                source[left:right],
+                source[left:start] + value + source[end:right],
             )
         )
         if old != new and 0 < len(old) <= 64 and 0 < len(new) <= 64:
@@ -166,30 +180,47 @@ class Lookup:
         terms = re.findall(r"`([^`\n]{1,80})`", instruction)
         if len(terms) == 2 and terms[0] in source and terms[1] not in source:
             self._spellings(pos, *terms)
+            if not self.edits and source.count(terms[0]) == 1:
+                at = source.index(terms[0])
+                self._line_hint(pos, source, at, at + len(terms[0]), terms[1])
             return
         self._field_hint(pos, instruction, source)
         numbers = re.findall(
-            r"(?<![\w.])([0-9][0-9_]{1,24})\s+(?:to|with)\s+([0-9][0-9_]{1,24})\b",
+            r"(?<![\w.])([0-9][0-9_]{0,24})\s+(?:to|with)\s+([0-9][0-9_]{0,24})\b",
             instruction,
         )
         if len(numbers) == 1:
             old, new = numbers[0]
-            if source.count(old) == 1 and old != new:
-                self._spellings(pos, old, new)
+            if old != new and (len(old) > 1 or f"from {old} " in instruction):
+                # Reject identifiers, decimals and hyphenated names.
+                values = re.finditer(rf"(?<![\w.-]){old}(?![\w.])", source)
+                match = next(values, None)
+                if match and not next(values, None):
+                    self._line_hint(pos, source, *match.span(), new)
         # Restrict other unquoted hints to identifiers. An ordinary phrase
         # like "return the answer to me" gives no evidence of a rename.
         name = r"([A-Za-z_]\w{2,63})"
         hints = re.findall(
-            rf"\b{name}(?:\s+(?:class|variable|parameter|method|function|field))?"
+            rf"\b{name}(?:\s+(?:class|variable|parameter|method|function|field)"
+            r"(?:\s+(?:and|including)\s+[^,.;\n]{1,40}?)?)?"
             rf"\s+(?:to|with|as)\s+{name}\b",
             instruction,
         )
         # Count only plausible changes. An unrelated phrase such as
         # "contents as plain text" must not consume a replacement slot.
+        explicit = set(
+            re.findall(
+                rf"\b(?i:rename|replace|change)\s+{name}\s+(?:to|with)\s+{name}\b",
+                instruction,
+            )
+        )
         hints = [
             (old, new)
             for old, new in hints
-            if any(c.isupper() or c == "_" for c in old + new)
+            if (
+                (old, new) in explicit
+                or any(c.isupper() or c == "_" for c in old + new)
+            )
             and not keyword.iskeyword(old)
             and not keyword.iskeyword(new)
         ]
@@ -204,13 +235,20 @@ class Lookup:
         # Skip common fragments. Record future source positions, never a
         # global rewrite. A mismatch with a later proposal clears the hints.
         matches = []
-        for i in range(pos, len(p) - len(old) + 1):
-            if p[i] == old[0] and p[i : i + len(old)] == old:
-                if matches and i < matches[-1] + len(old):
-                    continue
-                matches.append(i)
-                if len(matches) > 32:
-                    return
+        end = len(p) - len(old) + 1
+        i = pos
+        while i < end:
+            try:
+                i = p.index(old[0], i, end)
+            except ValueError:
+                break
+            if p[i : i + len(old)] != old:
+                i += 1
+                continue
+            matches.append(i)
+            if len(matches) > 32:
+                return
+            i += len(old)
         term = (
             self.tokenizer.decode(old)
             if self.tokenizer is not None and matches
