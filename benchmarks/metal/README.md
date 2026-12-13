@@ -149,6 +149,33 @@ python3 -IS "$b/replay_wide.py" --pair wide.json.gz warm.json.gz
 
 The final check in the sweep recomputes shortest paths in the opposite direction. It then makes the fastest measured block of each width available anywhere, removes the forced delimiter and allows the first event to carry up to 128 free tokens. A block can return any shorter prefix at no penalty, even when this means scoring past the end. It counts 383 tokens for streaming, even when several were already delivered in the first event. The calculation uses integer nanoseconds and exact fractions to compare against ten times the original median. With 128 free tokens, it also finds how many nanoseconds each operation would have to save for 10× to become possible. This bounds serial combinations of the measurements. Pipelining, new kernels and work moved before the first event can alter that bound.
 
+## Fresh workers and the first visible event
+
+[Run all six worker orders](restart_suite.py) with the prompt cache disabled. On each loaded worker the client sends the same 18 cold edits and 18 open-ended requests. The fast profile sets `"match_greedy":false` on **both** sets. These trials therefore check how often the fast option changes ordinary answers as well as how fast the edits run. Set `CHECKPOINT` and `DRAFT` to local directories. Use a full checkout on an idle Mac with enough memory to load one worker at a time.
+
+```bash
+b=benchmarks/metal
+out=$(mktemp -d)
+git archive 06a7e62 metal/qwengine_mlx | tar -x -C "$out"
+for i in 1 2 3 4 5 6; do
+  .venv/bin/python "$b/restart_suite.py" --original "$out/metal" --candidate metal \
+    --checkpoint "$CHECKPOINT" --draft "$DRAFT" --trial "$i" --output "$out/order-$i.jsonl"
+done
+.venv/bin/python "$b/compare_restarts.py" "$out"/order-*.jsonl --candidate metal --tokenizer "$CHECKPOINT"
+```
+
+[Measure initial work](first_event.py) in a separate set of six matching runs. The client creates a marker after reading the first nonempty answer or reasoning event. The worker checks for that marker before each step. A step that has already started can finish for free in the calculation, including any uninterrupted chain of single-token lookahead. This deliberately overestimates the amount of free work. The two processes do not need synchronized clocks.
+
+```bash
+for i in 1 2 3 4 5 6; do
+  .venv/bin/python "$b/first_event.py" --candidate metal --checkpoint "$CHECKPOINT" \
+    --draft "$DRAFT" --trial "$i" --output "$out/marker-$i.jsonl"
+done
+python3 -IS "$b/check_first_event.py" "$out"/marker-*.jsonl
+```
+
+The [checker](check_first_event.py) first makes every measured segment available at any position, any number of times, with free truncation. It returns the cheapest serial schedule. It then allows fractions of a segment for proportional cost. If the fastest segment produces `w` tokens in `t` nanoseconds, even that more generous calculation must spend at least `k × t / w` nanoseconds on `k` remaining tokens. This follows by adding the time inequalities for all segments used. The checker reports the resulting rate and the minimum share of that time that would still need to be eliminated to reach 10×. Neither calculation restricts the speed of an unmeasured implementation.
+
 ## Greedy comparisons
 
 On an idle M4 Max, set `DFLASH` to the local draft directory. The worker

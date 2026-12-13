@@ -157,10 +157,28 @@ def solve(prices, n=N):
     return costs, paths
 
 
+def divisible(prices, free, target):
+    """Grant even fractions of complete operations at the best observed rate."""
+    require(type(free) is int and 0 < free < N and target > 0, "bad timing budget")
+    best = max(prices, key=lambda w: Fraction(w, prices[w]))
+    ns = prices[best]
+    # Sum the inequalities with any nonnegative coefficients. Even a
+    # fractional schedule emitting N-free tokens must pay this much.
+    require(all(w * ns <= best * t for w, t in prices.items()), "bad ratio")
+    lower = Fraction((N - free) * ns, best)
+    rate = (N - 1) * 10**9 / lower
+    needed = max(0, 1 - rate / target)
+    return best, lower, rate, needed
+
+
 def report(free, prices, target):
     costs, paths = solve(prices)
     left = N - max(free)
     rates = [Fraction((N - 1) * 10**9, costs[N - i]) for i in free]
+    best, lower, relaxed, needed = divisible(prices, max(free), target)
+    require(costs[left] >= lower and max(rates) <= relaxed, "fractional bound violated")
+    total = sum(costs[N - count] for count in free)
+    pooled = Fraction(len(free) * (N - 1) * 10**9, total)
     threshold = next(
         i for i in range(1, N + 1) if costs[N - i] * target <= (N - 1) * 10**9
     )
@@ -185,7 +203,21 @@ def report(free, prices, target):
         round(float(max(rates)), 4),
         "median of ceilings",
         round(float(median(rates)), 4),
+        "pooled ceiling",
+        round(float(pooled), 4),
         "tok/s",
+    )
+    print(
+        "best individual operation",
+        best,
+        "tokens in",
+        prices[best],
+        "ns, fractional minimum",
+        str(lower),
+        "ns, maximum",
+        round(float(relaxed), 4),
+        "tok/s, time reduction required",
+        f"{float(needed):.4%}",
     )
 
 

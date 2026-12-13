@@ -1,6 +1,7 @@
 """Exercise the client marker, work accounting and lower-bound witness."""
 
 from copy import deepcopy
+from fractions import Fraction
 import json
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
-from check_first_event import segments, solve  # noqa: E402
+from check_first_event import divisible, segments, solve  # noqa: E402
 from first_event import Marker, Monitor  # noqa: E402
 
 
@@ -102,6 +103,25 @@ class PrefixTests(unittest.TestCase):
                 row["steps"][i][j] = bad
                 with self.assertRaises(ValueError):
                     segments(row)
+
+    def test_fractional_limit_charges_a_fraction_of_the_final_operation(self):
+        prices = {1: 7, 50: 200, 129: 387, 248: 992}
+        costs, _ = solve(prices)
+        for free in range(1, 384):
+            left = 384 - free
+            width, bound, rate, savings = divisible(prices, free, 10**9)
+            self.assertEqual(width, 129)
+            self.assertEqual(bound, left * 3)
+            self.assertLessEqual(bound, costs[left])
+            self.assertEqual(rate, Fraction(383 * 10**9, left * 3))
+            self.assertEqual(savings, max(0, 1 - Fraction(383, left * 3)))
+        # Exact divisibility, a tie at the target and a fractional nanosecond.
+        self.assertEqual(costs[258], 774)
+        self.assertEqual(divisible(prices, 126, Fraction(383 * 10**9, 774))[-1], 0)
+        self.assertEqual(divisible({3: 10}, 383, 1)[1], Fraction(10, 3))
+        for free in (0, True, 384):
+            with self.assertRaises(ValueError):
+                divisible(prices, free, 1)
 
     def test_long_pipeline_can_be_reused_and_can_overrun(self):
         cost, paths = solve({1: 10, 5: 12, 131: 17}, n=384)
