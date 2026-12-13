@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from functools import cache
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
 import sys
 import unittest
@@ -95,6 +96,21 @@ class DispatchTests(unittest.TestCase):
             ]
             for arm in (0, 1)
         ]
+
+    def test_archive_preserves_the_raw_and_rendered_input_hashes(self):
+        records = self.arms[0]
+        archived = check.archive(records)
+        first = archived[0]["inputs"][0][0]
+        original = records[0]["inputs"][0][0]["tokens_sha256"]
+        self.assertEqual(first["raw_ids_sha256"], original)
+        with TemporaryDirectory() as d:
+            path = Path(d) / "trial.jsonl"
+            path.write_text("".join(work.encode(row) + "\n" for row in archived))
+            self.assertEqual(check.load(path), records)
+            first["tokens_sha256"] = original
+            path.write_text("".join(work.encode(row) + "\n" for row in archived))
+            with self.assertRaisesRegex(ValueError, "ambiguous raw input digest"):
+                check.load(path)
 
     def test_same_requests_as_upstream_fixture(self):
         # Canonical bodies from bench_dispatch.py at 14e97a1 using its

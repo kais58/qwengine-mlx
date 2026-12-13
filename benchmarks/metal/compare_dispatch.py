@@ -203,10 +203,32 @@ def compare(left, right, tokenizer=None):
     )
 
 
+def archive(records):
+    """Distinguish the raw tokenizer IDs from the rendered prompt IDs."""
+    meta, *waves = records
+    inputs = []
+    for wave in meta["inputs"]:
+        items = []
+        for item in wave:
+            data = item.copy()
+            data["raw_ids_sha256"] = data.pop("tokens_sha256")
+            items.append(data)
+        inputs.append(items)
+    return [dict(meta, inputs=inputs), *waves]
+
+
 def load(path):
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt") as f:
-        return list(map(work.parse, f))
+        records = list(map(work.parse, f))
+    # Restore the original driver's field name for its validation and
+    # byte-for-byte comparisons between stored runs and fresh captures.
+    for wave in records[0]["inputs"]:
+        for item in wave:
+            if "raw_ids_sha256" in item:
+                require("tokens_sha256" not in item, "ambiguous raw input digest")
+                item["tokens_sha256"] = item.pop("raw_ids_sha256")
+    return records
 
 
 def aggregate(pairs, tokenizer=None):
