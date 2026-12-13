@@ -180,7 +180,8 @@ def main():
     replay.compare(
         records["original"],
         read("release"),
-        replay.fingerprint(HERE.parents[3] / "metal"),
+        # Published worker at 3498ace. SESSIONS.md also checks the source from Git.
+        "cdbdb84d659cdbff7291c22bdb7d479b3d77f60e89a6d7c9bd5d53b44d1c0374",
     )
 
 

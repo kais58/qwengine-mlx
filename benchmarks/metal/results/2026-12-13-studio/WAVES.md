@@ -54,7 +54,9 @@ Across the original and updated batch workers, 78 of 452 pairs with equal cache 
 ```sh
 b=benchmarks/metal
 r="$b/results/2026-12-13-studio"
-python3 -IS "$b/compare_code_waves.py" --candidate metal --table "$r/code-waves.jsonl.gz"
-.venv/bin/python "$b/compare_code_waves.py" --candidate metal \
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS "$b/compare_code_waves.py" --candidate "$base/metal" --table "$r/code-waves.jsonl.gz"
+.venv/bin/python "$b/compare_code_waves.py" --candidate "$base/metal" \
   --tokenizer "$CHECKPOINT" "$r/code-waves.jsonl.gz"
 ```

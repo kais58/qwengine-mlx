@@ -49,9 +49,11 @@ The three files matched their independent targets in full. The code reply reache
 
 ```sh
 b=benchmarks/metal
-python3 -IS "$b/check_attention_paths.py" --candidate metal \
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS "$b/check_attention_paths.py" --candidate "$base/metal" \
   "$b/results/2026-12-13-studio/observed-paths.json.gz"
-.venv/bin/python "$b/check_attention_paths.py" --candidate metal \
+.venv/bin/python "$b/check_attention_paths.py" --candidate "$base/metal" \
   --checkpoint "$CHECKPOINT" --draft "$DRAFT" paths.json
 ```
 

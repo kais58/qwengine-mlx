@@ -102,9 +102,11 @@ PYTHONPATH="$ENGINE" .venv/bin/python -P -c 'from qwengine_mlx.server import mai
 To check the recorded release replay, then repeat it with the matching build and a local draft, use the same trial numbers as above.
 
 ```sh
-python3 -IS "$b/replay_sessions.py" --candidate metal \
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS "$b/replay_sessions.py" --candidate "$base/metal" \
   --reference "$r/sessions-original.jsonl.gz" "$r/sessions-release.jsonl.gz"
-.venv/bin/python "$b/replay_sessions.py" --candidate metal --trial "$TRIAL" \
+.venv/bin/python "$b/replay_sessions.py" --candidate "$base/metal" --trial "$TRIAL" \
   --checkpoint "$CHECKPOINT" --draft "$DRAFT" --output "greedy-$TRIAL.jsonl"
 ```
 

@@ -41,13 +41,15 @@ The first read had zero cached tokens in every trial. Both workers reused 43,134
 
 ## Recheck or rerun
 
-The first command uses only Python's standard library. With a local copy of the [pinned client](https://github.com/claidler/qwen4-35b-a3b-dgx-spark/blob/ee317684887a06d1b357a7f11bbb6fb6eb44e5cc/bench_qwen4.py), pass `--client` too. The latter runs that code with HTTP replaced by an in-memory recorder.
+Check the archived worker with Git and the Python standard library. With a local copy of the [pinned client](https://github.com/claidler/qwen4-35b-a3b-dgx-spark/blob/ee317684887a06d1b357a7f11bbb6fb6eb44e5cc/bench_qwen4.py), pass `--client` too. That option runs the client with an in-memory recorder for HTTP.
 
 ```sh
 b=benchmarks/metal
 r="$b/results/2026-12-13-studio"
-python3 -IS "$b/compare_spark.py" --candidate metal "$r/spark.jsonl.gz"
-python3 -IS "$b/compare_spark.py" --candidate metal "$r/spark.jsonl.gz" \
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS "$b/compare_spark.py" --candidate "$base/metal" "$r/spark.jsonl.gz"
+python3 -IS "$b/compare_spark.py" --candidate "$base/metal" "$r/spark.jsonl.gz" \
   --client "$CLIENT"
 ```
 
@@ -57,8 +59,8 @@ On an idle Studio with the [original](https://github.com/kais58/qwengine-mlx/com
 for i in 1 2 3 4 5 6 7 8
 do
   .venv/bin/python "$b/spark_suite.py" --client "$CLIENT" --trial "$i" \
-    --original "$ORIGINAL" --candidate metal --checkpoint "$CHECKPOINT" \
+    --original "$ORIGINAL" --candidate "$base/metal" --checkpoint "$CHECKPOINT" \
     --draft "$DRAFT" --output "spark-$i.json" || break
 done
-python3 -IS "$b/compare_spark.py" --candidate metal spark-[1-8].json
+python3 -IS "$b/compare_spark.py" --candidate "$base/metal" spark-[1-8].json
 ```

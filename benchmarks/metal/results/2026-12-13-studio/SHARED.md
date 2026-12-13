@@ -85,12 +85,14 @@ python3 -IS "$b/results/2026-12-13-studio/verify_gate.py"
 .venv/bin/python "$b/check_shared_decode.py" "$CHECKPOINT"
 ```
 
-For the HTTP test, check the saved streams against the worker source with standard Python. Use a checkout containing the benchmark and its matching engine. To repeat one pair, provide the pinned checkpoint and draft directories. Run trials 1 through 8 with a new output file for each. Concatenate in trial order and compress with gzip for the same check.
+For the HTTP test, check the saved streams against the worker source with standard Python. Extract the measured engine from Git history in a full clone. To repeat one pair, provide the pinned checkpoint and draft directories. Run trials 1 through 8 with a new output file for each. Concatenate in trial order and compress with gzip for the same check.
 
 ```bash
 r=benchmarks/metal/results/2026-12-13-studio
-python3 -IS benchmarks/metal/check_gate_streams.py --candidate metal \
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS benchmarks/metal/check_gate_streams.py --candidate "$base/metal" \
   --check "$r/shared-streams.jsonl.gz"
-.venv/bin/python benchmarks/metal/check_gate_streams.py --candidate metal \
+.venv/bin/python benchmarks/metal/check_gate_streams.py --candidate "$base/metal" \
   --checkpoint "$CHECKPOINT" --draft "$DRAFT" --trial 1 --output pair-1.jsonl
 ```

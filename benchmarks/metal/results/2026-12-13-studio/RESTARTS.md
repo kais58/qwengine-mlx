@@ -60,13 +60,15 @@ Pooling the 41,472 completion tokens per mode and subtracting the first token of
 
 ## Verify
 
-Use Python 3.11 or later and the full Git history. The first command checks all prompts, clocks, builds, agreement and expected file hashes. The second uses the pinned tokenizer to recheck input and file completion lengths. Omit `--table` to see per-launch gains, exact fractions and phase budgets.
+Use Python 3.11 or later and the full Git history. The checker compares all prompts, clocks, builds, agreement and expected file hashes. The final command uses the pinned tokenizer to recheck input and file completion lengths. Omit `--table` to see per-launch gains, exact fractions and phase budgets.
 
 ```sh
 b=benchmarks/metal
 r="$b/results/2026-12-13-studio"
-python3 -IS "$b/compare_restarts.py" "$r/restarts.jsonl.gz" --candidate metal --table
-.venv/bin/python "$b/compare_restarts.py" "$r/restarts.jsonl.gz" --candidate metal --tokenizer "$CHECKPOINT"
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS "$b/compare_restarts.py" "$r/restarts.jsonl.gz" --candidate "$base/metal" --table
+.venv/bin/python "$b/compare_restarts.py" "$r/restarts.jsonl.gz" --candidate "$base/metal" --tokenizer "$CHECKPOINT"
 ```
 
 The [progress suite](../../README.md#track-a-new-mac-studio-build) starts new workers to repeat the experiment.

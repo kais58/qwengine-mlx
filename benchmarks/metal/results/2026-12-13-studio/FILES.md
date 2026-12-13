@@ -81,10 +81,12 @@ Use fresh output paths on each launch. The [worker](../../lookup_worker.py) reco
 
 For trials 1–4, take the list original, matching, previous fast and fast. Rotate it left by the trial number minus one, then run entries 1, 2, 4 and 3 of the rotated list. Trials 5–8 reverse the corresponding order from trials 1–4. Stop each worker before loading the next. The [comparison script](../../compare_lookup.py) checks the prompt digests, answer digests, token counts, cache state and work done.
 
-To check the ordering experiment from the saved file and then rerun it on a fresh worker, use a full checkout of the recorded build. The first command checks every answer digest against regenerated target files or the saved incorrect text. The second command also rechecks the tokenizer.
+To check the ordering experiment from the saved file and then rerun it on a fresh worker, extract the recorded build from the current checkout. The checker compares every answer digest against regenerated target files or the saved incorrect text. The measurement command also rechecks the tokenizer.
 
 ```sh
-python3 -IS "$b/order_files.py" --reference "$r" --candidate metal "$r/order-files.jsonl.gz"
-.venv/bin/python "$b/order_files.py" --measure --reference "$r" --candidate metal \
+base=$(mktemp -d)
+git archive 3498ace -- metal/qwengine_mlx | tar -x -C "$base"
+python3 -IS "$b/order_files.py" --reference "$r" --candidate "$base/metal" "$r/order-files.jsonl.gz"
+.venv/bin/python "$b/order_files.py" --measure --reference "$r" --candidate "$base/metal" \
   --checkpoint "$CHECKPOINT" --draft "$DRAFT" file-order.jsonl
 ```
