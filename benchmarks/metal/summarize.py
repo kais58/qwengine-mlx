@@ -10,6 +10,13 @@ from pathlib import Path
 from statistics import median
 
 
+def sign_test(wins, losses):
+    """Upstream 30ead86. Two-sided fair-coin test over non-tied restart pairs."""
+    n = wins + losses
+    tail = sum(math.comb(n, k) for k in range(min(wins, losses) + 1))
+    return min(1.0, (2 * tail) / (1 << n))
+
+
 def pct(values, p):
     return sorted(values)[math.ceil(len(values) * p) - 1] if values else None
 

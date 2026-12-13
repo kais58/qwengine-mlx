@@ -140,6 +140,39 @@ class RestartTests(unittest.TestCase):
         self.assertTrue(lines[4].endswith("| 9.99× |"))
         self.assertTrue(lines[7].startswith("| New text | Fast | 108/108 | — |"))
 
+    def test_restart_signs_use_six_orders_and_distinguish_the_two_clocks(self):
+        stats = check.compare(self.data, self.cases)["file"]["fast"]
+        self.assertEqual(
+            stats["decode_vs_10"], dict(wins=0, losses=0, ties=6, sign_test_p=1)
+        )
+        self.assertEqual(
+            stats["wall_vs_10"], dict(wins=0, losses=6, ties=0, sign_test_p=2 / 64)
+        )
+        for trial in self.data:
+            for run in trial["runs"]:
+                if run["profile"] == "fast":
+                    for r in run["rows"]:
+                        r["us"][-1] -= 1
+        stats = check.compare(self.data, self.cases)["file"]["fast"]
+        self.assertEqual(
+            stats["decode_vs_10"], dict(wins=6, losses=0, ties=0, sign_test_p=2 / 64)
+        )
+        self.assertEqual(stats["wall_vs_10"]["losses"], 6)
+
+    def test_pooled_wall_budget_charges_both_phases(self):
+        original = [dict(us=[0, 1, 1000])]
+
+        def budget(first, end):
+            return check.wall_budget([dict(us=[0, first, end])], original)
+
+        limited = budget(60, 140)
+        self.assertEqual(limited["required_first_phase_gain"], 3)
+        self.assertEqual(limited["required_after_first_gain"], 2)
+        self.assertIsNone(budget(60, 160)["required_first_phase_gain"])
+        self.assertIsNone(budget(101, 102)["required_after_first_gain"])
+        self.assertEqual(budget(50, 100)["required_after_first_gain"], 1)
+        self.assertEqual(budget(50, 90)["required_first_phase_gain"], 1)
+
     def test_rejects_missing_or_mismatched_runs(self):
         with self.assertRaises(ValueError):
             check.compare(self.data[1:], self.cases)

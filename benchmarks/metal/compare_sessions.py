@@ -4,7 +4,6 @@ import argparse
 from fractions import Fraction
 import gzip
 import json
-import math
 from pathlib import Path
 import re
 from statistics import median
@@ -12,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from session_suite import WIDTHS, digest, driver_hash, prompts, sampling  # noqa: E402
-from summarize import pct  # noqa: E402
+from summarize import pct, sign_test  # noqa: E402
 
 
 def require(condition, reason):
@@ -177,13 +176,6 @@ def summarize(waves):
         answer_starts=len(answers),
         answer_p95_s=pct(answers, 0.95) / 1e6 if answers else None,
     )
-
-
-def sign_test(wins, losses):
-    """Upstream 30ead86. Two-sided fair-coin test over non-tied restart pairs."""
-    n = wins + losses
-    tail = sum(math.comb(n, k) for k in range(min(wins, losses) + 1))
-    return min(1.0, (2 * tail) / (1 << n))
 
 
 def paired(left, right, trials):

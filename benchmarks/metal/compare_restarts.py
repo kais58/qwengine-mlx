@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from restart_suite import ORDERS, digest, fingerprint, requests  # noqa: E402
+from summarize import sign_test  # noqa: E402
 
 ROW = set(
     "case limit effort prompt_sha256 answer_sha256 reasoning_sha256 reasoning_chars finish prompt cached tokens us".split()
@@ -165,14 +166,72 @@ def across_orders(rows, baseline, targets):
     return summary
 
 
+def paired_launches(rows, baseline):
+    """Count each worker order once, using unrounded ratios of medians."""
+
+    def medians(group):
+        decode, wall = [], []
+        for r in group:
+            times = r["us"]
+            decode.append(Fraction(r["tokens"] - 1, times[-1] - times[1]))
+            wall.append(Fraction(times[-1] - times[0]))
+        return median(decode), median(wall)
+
+    def signs(values):
+        wins = sum(g > 10 for g in values)
+        losses = sum(g < 10 for g in values)
+        return dict(
+            wins=wins,
+            losses=losses,
+            ties=len(values) - wins - losses,
+            sign_test_p=sign_test(wins, losses),
+        )
+
+    speed, wall = [], []
+    for i in range(0, len(rows), 18):
+        a, b = medians(baseline[i : i + 18])
+        c, d = medians(rows[i : i + 18])
+        speed.append(c / a)
+        wall.append(b / d)
+    return dict(
+        per_launch=list(map(float, speed)),
+        wall_per_launch=list(map(float, wall)),
+        decode_vs_10=signs(speed),
+        wall_vs_10=signs(wall),
+    )
+
+
+def wall_budget(rows, baseline):
+    """Find the phase speedup needed for a 10x reduction in total time.
+
+    Assume one phase keeps its measured times. If the fixed phase alone
+    exhausts the budget, no finite speedup of the other phase can suffice.
+    """
+    original = sum(r["us"][-1] - r["us"][0] for r in baseline)
+    first = sum(r["us"][1] - r["us"][0] for r in rows)
+    rest = sum(r["us"][-1] - r["us"][1] for r in rows)
+
+    def required(fixed, variable):
+        if 10 * (fixed + variable) <= original:
+            return 1.0
+        if 10 * fixed >= original:
+            return None
+        return 10 * variable / (original - 10 * fixed)
+
+    return dict(
+        original_us=original,
+        through_first_us=first,
+        after_first_us=rest,
+        pooled_wall_gain=original / (first + rest),
+        required_first_phase_gain=required(rest, first),
+        required_after_first_gain=required(first, rest),
+    )
+
+
 def summarize(rows, baseline, targets):
     speeds, wall = rates(rows)
     old, old_wall = rates(baseline)
     gains = [x / y for x, y in zip(speeds, old, strict=True)]
-    per_launch = [
-        median(speeds[i : i + 18]) / median(old[i : i + 18])
-        for i in range(0, len(rows), 18)
-    ]
     same = [signature(a) == signature(b) for a, b in zip(rows, baseline, strict=True)]
     result = dict(
         count=len(rows),
@@ -198,7 +257,8 @@ def summarize(rows, baseline, targets):
         median_pair=median(gains),
         min_pair=min(gains),
         wall_gain=median(old_wall) / median(wall),
-        per_launch=per_launch,
+        wall_budget=wall_budget(rows, baseline),
+        **paired_launches(rows, baseline),
         above_10=sum(x >= 10 for x in gains),
         matching_above_10=sum(x >= 10 and m for x, m in zip(gains, same, strict=True)),
         wall_above_10=sum(b >= 10 * a for a, b in zip(wall, old_wall, strict=True)),
