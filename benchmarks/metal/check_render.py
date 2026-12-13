@@ -147,7 +147,7 @@ def measure(queue, tokenizer, name, messages, effort, options):
         tokens=len(ref.tokens),
         state=ref.text_state,
         checkpoints=[(p, k.name) for p, k in ref.checkpoints],
-        token_sha256=sha256(json.dumps(ref.tokens).encode()).hexdigest(),
+        input_ids_sha256=sha256(json.dumps(ref.tokens).encode()).hexdigest(),
         checked_probes=checked,
         suffix_lengths=suffixes,
         original_ns=timings[0],

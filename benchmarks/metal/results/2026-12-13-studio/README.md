@@ -6,6 +6,8 @@ In the [first test of new sequences](HISTORY.md), each prompt supplies a single 
 
 The [previous release](RELEASE.md) reached **543 tokens/s** in matching mode and **1,291 tokens/s** with the fast override on 18 cold file edits. All files were correct. The next 18 open-ended requests omitted the override and matched the original replies at **150 tokens/s**. With a shared original file and a different instruction, the fast option reduced median whole-request time from 21.36 to 1.54 seconds.
 
+On a [repeated 123,948-token request](RENDER.md), reusing token IDs during a template check cut the first-event wait from 273 to 222 ms. The initial read still took about 76 seconds.
+
 The [Metal projection tests](KERNELS.md) measured a 9.29% median gain over the initial matching kernel across 42 pairs. The tests check the same predicted tokens and the active state at each width. The separate prompt and long-block comparison improved by 2.51%.
 
 The [full matching sweep](LIMITS.md) checked 12,881,571 positions. With perfect guesses and the tested block sizes, the best schedules reached a median **609.92 tokens/s**. Their fresh replays reached 607.92. The proof applies to the saved times.
