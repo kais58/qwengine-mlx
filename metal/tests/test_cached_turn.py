@@ -122,6 +122,87 @@ class WarmTests(unittest.TestCase):
         self.assertEqual([e.reason for _, e in w._events], [FinishReason.CANCELLED] * 3)
         w._store_cache.assert_called_once_with(head.prompt_cache, [1] * 1024)
 
+    def test_three_edits_bracket_every_borrowed_chunk_with_scan_work(self):
+        for tails in ((383, 643, 932), (932, 1744, 2139)):
+            w = setup()
+            scan = generation(0, [1] * 20864)
+            queue(w, scan)
+            w._prefill_step()
+            edits = []
+            for i, tail in enumerate((*tails, 0), 2):
+                w._cache_store.insert_cache(None, [i] * 20480, [], nbytes=1)
+                edit = generation(i, [i] * 20480 + [7] * (tail + 1), 96)
+                queue(w, edit)
+                edits.append(edit)
+
+            expected = 1024
+            for edit, tail in zip(edits, tails):
+                for chunk in range(0, tail, 1024):
+                    w._prefill_step()
+                    self.assertIs(w._prefilling, scan)
+                    self.assertEqual(scan.num_prefilled, expected)
+                    self.assertEqual(edit.num_cached, 20480)
+                    self.assertEqual(edit.num_computed, min(chunk + 1024, tail))
+                    if chunk + 1024 >= tail:
+                        self.assertEqual(w._decoding, {edit})
+                        w._cancel(edit.handle)
+                    else:
+                        self.assertFalse(w._decoding)
+                    w._prefill_step()
+                    expected += 1024
+                    self.assertEqual(scan.num_prefilled, expected)
+            w._prefill_step()
+            self.assertEqual(scan.num_prefilled, expected + 1024)
+            self.assertEqual(list(w._waiting), [edits[-1]])
+            self.assertEqual(edits[-1].num_prefilled, 0)
+
+    def test_six_step_cap_and_bounded_reply(self):
+        w = setup()
+        scan = generation(0, [1] * 24577)
+        w._cache_store.insert_cache(None, [2] * 8192, [], nbytes=1)
+        queue(w, scan)
+        w._prefill_step()
+        too_long = generation(1, [2] * 8192 + [3] * 3074)
+        too_many = generation(2, [2] * 8192 + [3], 129)
+        a, b = [generation(i, [2] * 8192 + [i] * 3073, 128) for i in (3, 4)]
+        extra = generation(5, [2] * 8192 + [3], 1)
+        for g in (too_long, too_many, a, b, extra):
+            queue(w, g)
+        for g in (a, b):
+            for _ in range(5):
+                w._prefill_step()
+            self.assertEqual(w._decoding, {g})
+            w._cancel(g.handle)
+            w._prefill_step()
+        w._prefill_step()
+        self.assertEqual(scan.num_prefilled, 8192)
+        self.assertEqual(list(w._waiting), [too_long, too_many, extra])
+        self.assertFalse(w._decoding)
+
+    def test_cancel_during_three_step_turn(self):
+        for cancel_head in (False, True):
+            for after in (1, 2, 3, 4):
+                w = setup()
+                head = generation(0, [1] * 20864)
+                warm = generation(1, [2] * 8192 + [3] * 2140, 96)
+                w._cache_store.insert_cache(None, [2] * 8192, [], nbytes=1)
+                for g in (head, warm):
+                    queue(w, g)
+                for _ in range(after + 1):
+                    w._prefill_step()
+                w._cancel(head.handle if cancel_head else warm.handle)
+                for _ in range(3):
+                    w._prefill_step()
+                self.assertFalse(w._waiting)
+                if cancel_head:
+                    self.assertIsNone(w._prefilling)
+                    self.assertEqual(w._decoding, {warm})
+                    self.assertEqual(warm.num_computed, 2139)
+                else:
+                    self.assertIs(w._prefilling, head)
+                    self.assertFalse(w._decoding)
+                    self.assertEqual(warm.num_computed, ((after + 1) // 2) * 1024)
+
     def test_no_new_priority_after_admission(self):
         for tail, cap in ((1025, 1), (1, 65), (1, 32)):
             w = setup()
