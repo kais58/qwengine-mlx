@@ -132,6 +132,7 @@ class EnginePrefixTests(unittest.IsolatedAsyncioTestCase):
                         decode_concurrency=1, prefill_step_size=1024
                     ),
                     _decoding=SimpleNamespace(add=lambda: None),
+                    _prefill_step=lambda: None,
                     _start_prefill=lambda gen: None,
                     _waiting=[],
                 )

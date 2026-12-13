@@ -13,7 +13,7 @@ from mlx_lm.server_v2.api.openai import route, schema
 from mlx_lm.server_v2.engine.core import Engine
 
 from .options import decode_buffers
-from .prefix_cache import RecurrentPromptTrie, learn_branches
+from .prefix_cache import RecurrentPromptTrie, allow_cached_turn, learn_branches
 from .reasoning import thinking_limit, thinking_processor
 from .tool_calls import ToolReply, tool_tokenizer
 
@@ -117,6 +117,7 @@ class QwenEngine(Engine):
                     self._worker,
                     record=bool(lookup_width and self._decode_buffers),
                 )
+                allow_cached_turn(self._worker)
         decoding = self._worker._decoding
         if self._decode_buffers:
             decode = decoding.decode

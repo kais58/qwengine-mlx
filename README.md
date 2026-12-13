@@ -45,6 +45,8 @@ For example, send `"reasoning_effort":"high","max_tokens":8192,"thinking_budget"
 
 The server processes up to 1,024 prompt tokens per step with one active decoder. Configuring `--max-running` above one selects 256-token prefill steps by default. The `--prefill-step-size` option overrides either setting. It can keep up to eight prompt checkpoints under a shared 4 GiB budget, so interleaved chats can reuse their prefixes. The budget applies to retained checkpoints. Active requests and model weights use additional memory. Set `--prefill-step-size`, `--prompt-cache-entries` and `--prompt-cache-mib` to tune these limits. The CLI keeps chat history but renders and processes it again each turn.
 
+While a long prompt is being read, one unrelated cached request can take a turn if its reply is capped at 64 tokens. Its unprocessed input must fit one prompt step, at most 1,024 tokens, and be shorter than half the remaining scan. The worker leaves larger prompts above 32,768 prefill tokens in line. On a single decoder the scan resumes after that reply. The limit protects the older request when more clients arrive.
+
 ## Faster generation on a 64 GB M4 Max
 
 For ordinary generation with the M4 Max kernels, add `--ple gpu`. To use the combined profile tested on file edits and open-ended generation, run one of these commands.

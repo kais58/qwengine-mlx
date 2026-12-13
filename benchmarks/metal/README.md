@@ -91,6 +91,16 @@ With the HTTP worker stopped, run the following against the pinned model.
 
 The first checks score each token individually and in blocks of 9 to 128 on the same prefilled state. After a full or partial commit they compare every retained logit and each active cache array. The timing trial reuses the same 3,411-token prefix and supplies 384 more tokens in blocks of different widths. It checks all greedy choices and final states before reporting the median of three timed trials at each width. These are verification rows per second, with perfect candidate input supplied for free. See the HTTP tests for actual generation.
 
+## Cached continuations during long reads
+
+On a fresh worker using the combined matching profile with the usual 1,024-token prompt steps, run
+
+```bash
+.venv/bin/python benchmarks/metal/cached_turn.py --tokenizer "$CHECKPOINT" --output turns.jsonl
+```
+
+The client seeds a 4,096-token checkpoint. It starts an unrelated 16K-token request and, one second later, sends a question using the saved state. Two trials add 513 prompt tokens and one repeats the seed. All three responses in each trial must include the three generated ledger values. Compare time to first content and total latency separately for the long scan and the short reply. Begin with an empty prompt cache for each server.
+
 ## Timing every eligible matching block
 
 On an idle Studio with the pinned checkpoint, use the following commands.

@@ -128,11 +128,8 @@ def learn_branches(worker, *, record=False):
     start = worker._start_prefill
     step = worker._config.prefill_step_size
     record = record and step == 1024
-    # There is only one prefill in flight, including when a client cancels.
-    position = None
 
     def start_with_branch(generation):
-        nonlocal position
         position = None
         start(generation)
         queued = worker._waiting
@@ -156,14 +153,97 @@ def learn_branches(worker, *, record=False):
         else:
             generation.request = branch_request(*args, step=step)
 
+        if record:
+            # A cached reply can borrow one prefill turn during this scan.
+            generation._qw_branch_position = position
+
     worker._start_prefill = start_with_branch
     if record:
         chunk = worker._prefill_chunk
 
         def prefill_with_branch(generation, room):
+            position = generation._qw_branch_position
             start = generation.num_prefilled
             if position is None or not start < position <= start + room:
                 return chunk(generation, room)
             return _record_branch(worker, chunk, generation, room, position)
 
         worker._prefill_chunk = prefill_with_branch
+
+
+def _warm_tail(index, head, candidate, step):
+    """Only move a bounded, unrelated continuation, never a cold sibling."""
+    tokens = candidate.request.tokens
+    end = len(tokens) - 1
+    # Leave room for the suspended prompt. Even a cache hit can allocate
+    # another copy of the working KV state as the continuation grows.
+    if end <= 0 or end > 32768 or candidate.max_tokens > 64:
+        return False
+    hit = index.search(None, tokens[:-1])
+    prefix = hit.exact or hit.shorter
+    if not prefix:
+        return False
+    tail = end - len(prefix)
+    remaining = len(head.request.tokens) - 1 - head.num_prefilled
+    if tail > min(step, 1024) or 2 * tail >= remaining:
+        return False
+    # A checkpoint the current scan has just produced must not let an
+    # unstarted sibling overtake it.
+    return head.request.tokens[: len(prefix)] != prefix
+
+
+def allow_cached_turn(worker):
+    """Give one cached reply a turn during a long scan (upstream 5a9c4ec).
+
+    MLX has a single prefill slot. Finish the entire borrowed prefill in
+    one step, then restore the scan before the worker next takes commands.
+    The ordinary decoder still owns admission, cancellation and cleanup.
+    """
+    store = worker._cache_store
+    if not store.max_size or not store.max_bytes:
+        return
+    prefill = worker._prefill_step
+    step = worker._config.prefill_step_size
+    promoted = None
+    examined = -1
+
+    def schedule():
+        nonlocal promoted, examined
+        # The borrowed reply may occupy the only available decode slot.
+        # Do not allow the older prefill to enter a full decode batch.
+        if worker._decoding.is_full:
+            return
+        head = worker._prefilling
+        waiting = worker._waiting
+        if (
+            head is None
+            or not waiting
+            or head.handle == promoted
+            or len(head.request.tokens) - 1 - head.num_prefilled <= step
+            or waiting[-1].handle <= examined
+        ):
+            return prefill()
+        # MLX assigns increasing handles. Classify each request once, so
+        # later checkpoints cannot change its priority mid-scan.
+        for candidate in waiting:
+            if candidate.handle <= examined:
+                continue
+            examined = candidate.handle
+            if _warm_tail(store._trie, head, candidate, step):
+                break
+        else:
+            return prefill()
+
+        # No other worker mutates the cache between the lookup and fetch.
+        # Leave the candidate in the queue until it is safely in decoding.
+        try:
+            worker._start_prefill(candidate)
+            worker._prefill_request(candidate, step)
+            if worker._prefilling is not None:
+                raise RuntimeError("cached continuation exceeded its prefill turn")
+            waiting.remove(candidate)
+            promoted = head.handle
+        finally:
+            worker._prefilling = head
+
+    worker._prefill_step = schedule

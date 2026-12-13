@@ -272,9 +272,9 @@ class Run:
             )
 
     def ledger(self, target, seed, question=None):
-        from mlx_lm.utils import load_tokenizer
-
         if self.tokenizer is None:
+            from mlx_lm.utils import load_tokenizer
+
             self.tokenizer = load_tokenizer(Path(self.args.tokenizer))
         rng = random.Random(seed)
         words = [
