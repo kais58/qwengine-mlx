@@ -112,6 +112,7 @@ def check(
                 and len(texts) == len(rows) == WIDTHS[wave],
                 "changed benchmark layout or client",
             )
+            encoded = []
             for text, row in zip(texts, rows, strict=True):
                 check_stream(
                     row,
@@ -133,16 +134,26 @@ def check(
                         add_generation_prompt=True,
                         return_dict=False,
                     )
-                    n = row["cached"]
                     require(len(ids) == row["prompt"], "prompt length mismatch")
-                    # A claimed cached prefix must have appeared in an earlier input.
-                    key = text.partition(".")[0]
-                    if n:
-                        require(
-                            any(last[:n] == ids[:n] for last in previous.get(key, ())),
-                            "unseen prefix",
-                        )
-                    previous.setdefault(key, []).append(ids)
+                    encoded.append((row, text.partition(".")[0], ids))
+            # ThreadPoolExecutor.map returns input order. The worker may have
+            # finished a later-numbered request first. A sibling is eligible
+            # only if it finished before this stream's first event, allowing
+            # a microsecond for timestamp rounding. Clocks reset at each wave.
+            for row, key, ids in sorted(
+                encoded, key=lambda item: item[0]["elapsed_us"]
+            ):
+                n = row["cached"]
+                if n:
+                    require(
+                        any(
+                            (index < wave or end + 1 < row["events_us"][0])
+                            and last[:n] == ids[:n]
+                            for index, end, last in previous.get(key, ())
+                        ),
+                        "unseen prefix",
+                    )
+                previous.setdefault(key, []).append((wave, row["elapsed_us"], ids))
     return driver
 
 

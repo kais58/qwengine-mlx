@@ -99,6 +99,34 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(pair["matched_waves"], len(good) - 1)
         self.assertEqual(pair["ties"], 1)
 
+    def test_same_wave_prefix_needs_an_earlier_completed_stream(self):
+        # A six-client wave includes each document twice. The synthetic
+        # tokenizer assigns each wave a different token after the document.
+        class Tokenizer:
+            def apply_chat_template(self, messages, **kwargs):
+                text = messages[0]["content"]
+                task = int(text.split("Task ")[1].split("-")[0])
+                return [0] * 20480 + [task] * 520
+
+        data = trial(1, 1)
+        rows = data[4]["requests"]
+        rows[0].update(
+            cached=20911, events_us=[120, 140, 160], answer_us=140, elapsed_us=180
+        )
+        tokenizer = Tokenizer()
+        check(data, 1, 672, tokenizer=tokenizer)
+        # A different archive or a later request cannot supply these tokens.
+        for elapsed in (119, 120, 121, 200):
+            with (
+                self.subTest(elapsed=elapsed),
+                self.assertRaisesRegex(ValueError, "unseen prefix"),
+            ):
+                rows[3]["elapsed_us"] = elapsed
+                check(data, 1, 672, tokenizer=tokenizer)
+        rows[0], rows[3] = rows[3], rows[0]
+        with self.assertRaisesRegex(ValueError, "changed or duplicate"):
+            check(data, 1, 672, tokenizer=tokenizer)
+
     def test_exact_sign_test_counts_restarts_and_drops_ties(self):
         self.assertEqual(sign_test(0, 0), 1)
         self.assertEqual(sign_test(2, 2), 1)
