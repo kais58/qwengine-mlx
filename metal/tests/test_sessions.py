@@ -80,6 +80,38 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result["followup"]["candidate"]["hits"], 102)
         self.assertEqual(result["followup"]["baseline"]["hits"], 0)
 
+    def test_release_replay_checks_only_identical_greedy_inputs(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import replay_sessions
+
+        driver = replay_sessions.driver_hash()
+        engine = digest("worker")
+        original, replays = [], []
+        for i in range(1, 9):
+            data = trial(i, 1)
+            groups = []
+            for group in data:
+                group["driver_sha256"] = driver
+                if group["temperature"] == 0:
+                    groups.append(
+                        dict(wave=group["wave"], requests=deepcopy(group["requests"]))
+                    )
+                for r in group["requests"]:
+                    r["cached"] = 0
+            original.extend(data)
+            replays.append(dict(trial=i, driver=driver, worker=engine, groups=groups))
+        row = replays[-1]["groups"][-1]["requests"][0]
+        row["reasoning_sha256"] = digest("changed")
+        with redirect_stdout(StringIO()):
+            results = replay_sessions.compare(original, replays, engine)
+        self.assertEqual(
+            results, dict(both=119, answer=120, reasoning=119, started=120)
+        )
+        row["input_sha256"] = digest("changed")
+        with self.assertRaisesRegex(ValueError, "unpaired"):
+            replay_sessions.compare(original, replays, engine)
+
     def test_rejects_changed_work_and_inconsistent_clocks(self):
         good = trial(1, 1)
         for key, value in (
