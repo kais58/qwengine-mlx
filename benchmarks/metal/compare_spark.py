@@ -7,11 +7,13 @@ import math
 from pathlib import Path
 import re
 from statistics import median
+import sys
 
-from compare_restarts import ORIGINAL, load
-from restart_suite import fingerprint
-from spark_suite import CASES, CLIENT, invoke, order
-from stream_checks import require
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compare_restarts import ORIGINAL, load  # noqa: E402
+from restart_suite import fingerprint  # noqa: E402
+from spark_suite import CASES, CLIENT, invoke, order  # noqa: E402
+from stream_checks import require  # noqa: E402
 
 REQUESTS = "46b2c2d05925b0a6d7cba5e1e9eff592099bf233e163f626a39ab5c9ffcbf7d3"
 COUNTS = (46, 73, 73, 72, 72, *([71] * 6), 43135, 43174, 43222, 172)

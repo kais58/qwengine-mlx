@@ -10,8 +10,10 @@ import json
 from pathlib import Path
 import re
 from statistics import median
+import sys
 
-from lookup_suite import cases, check_work, digest, payload, require, sizes
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lookup_suite import cases, check_work, digest, payload, require, sizes  # noqa: E402
 
 FIELDS = frozenset(
     "model profile trial kind temperature ns prompt_sha256 answer_sha256 target_sha256 "

@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 import re
 from statistics import median
+import sys
 
-from session_suite import WIDTHS, digest, driver_hash, prompts, sampling
-from summarize import pct
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from session_suite import WIDTHS, digest, driver_hash, prompts, sampling  # noqa: E402
+from summarize import pct  # noqa: E402
 
 
 def require(condition, reason):
