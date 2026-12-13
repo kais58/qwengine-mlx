@@ -3,7 +3,7 @@
 Each charged operation starts after the client marker and with no earlier
 GPU lookahead pending. A consecutive pipeline of single tokens is charged
 as a unit through the call that drains it. The operation library can also
-include all isolated measurements and warm replays from both builds.
+include both sweeps, the additional forecast timings and entire replays.
 """
 
 import argparse
@@ -16,9 +16,18 @@ from statistics import median
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_ceiling import N, ORIGINAL, RESULTS, WIDTH, reference, require  # noqa: E402
+from check_ceiling import (
+    CASES,
+    N,
+    ORIGINAL,
+    RESULTS,
+    WIDTH,
+    reference,
+    require,
+    verify_path,
+)  # noqa: E402
 from compare_restarts import ROW, load  # noqa: E402
-from replay_wide import cold_target, verify  # noqa: E402
+from replay_wide import POLICIES, cold_target, verify  # noqa: E402
 from restart_suite import digest, open_requests  # noqa: E402
 
 
@@ -129,6 +138,63 @@ def check(data, engine):
     return aligned, prices
 
 
+def add_replays(prices, case, policies):
+    """A measured replay is also a legal, freely truncatable 384-token unit."""
+    times = []
+    for policy in policies:
+        entry = case[policy]
+        offset = cost = 0
+        for w in entry["widths"]:
+            require(
+                type(w) is int and offset < N and 1 <= w <= len(case["ns"][offset]),
+                "invalid replay step",
+            )
+            cost += case["ns"][offset][w - 1]
+            offset += w
+        require(offset == N and cost == entry["cost_ns"], "wrong replay path")
+        samples = entry["replay_ns"]
+        require(
+            len(samples) == 3 and all(type(t) is int and t > 0 for t in samples),
+            "invalid replay clock",
+        )
+        times.extend(samples)
+    prices[N] = min(times + ([prices[N]] if N in prices else []))
+    return len(times)
+
+
+def augment(prices, sweeps, forecast):
+    """Combine all independent operation clocks for the same six answers.
+
+    verify() has already checked sweep settings, widths and warm step prices.
+    Here we also admit the shorter forecast sweep and each complete replay.
+    The NumPy verifier separately checks the forecast policy at each offset.
+    """
+    ref = sweeps[-1]
+    require(
+        all(forecast["manifest"][k] == v for k, v in ref["manifest"].items())
+        and set(forecast["cases"]) == CASES,
+        "different forecast sweep",
+    )
+    edges = replays = 0
+    for name in CASES:
+        case = forecast["cases"][name]
+        for sweep in sweeps:
+            item = sweep["cases"][name]
+            require(item["reference"] == case["reference"], "different reference")
+            replays += add_replays(prices, item, POLICIES)
+        rows = case["ns"]
+        full = ref["cases"][name]["ns"]
+        require(len(rows) == len(full) == N, "short forecast table")
+        verify_path(rows, case["ideal"])
+        for r, limit in zip(rows, full, strict=True):
+            require(len(r) <= len(limit), "forecast width outside the full sweep")
+            for w, t in enumerate(r, 1):
+                edges += 1
+                prices[w] = min(prices.get(w, t), t)
+        replays += add_replays(prices, case, ("ideal", "recorded"))
+    return edges, replays
+
+
 def solve(prices, n=N):
     # Let operations run past the last token. Ignore sequencing restrictions,
     # the prompt and all overhead. Keep the cheapest measured cost per length.
@@ -221,6 +287,33 @@ def report(free, prices, target):
     )
 
 
+def compare_clocks(prices, free, stamps):
+    """Compare with every original request, even the slowest one.
+
+    Give away all prompt work. Charge every generated token for whole-request
+    time and only the suffix after the most generous marker for decode.
+    """
+    require(len(stamps) == 108 and 0 < free < N, "incomplete clock comparison")
+    costs, _ = solve(prices)
+    for phase, start, rows in (("wall", 0, N), ("decode", 1, N - free)):
+        # Favor the candidate by adding one microsecond of rounding
+        # allowance to both clocks of each original stream.
+        elapsed = [1000 * (ts[-1] - ts[start] + 1) for ts in stamps]
+        control_ns = median(map(Fraction, elapsed))
+        lower = min(Fraction(rows * t, w) for w, t in prices.items())
+        require(lower <= costs[rows], "invalid fractional bound")
+        yield dict(
+            phase=phase,
+            charged=rows,
+            median_ns=control_ns,
+            min_ns=costs[rows],
+            gain=control_ns / costs[rows],
+            fractional_gain=control_ns / lower,
+            slowest_gain=max(elapsed) / lower,
+            below_10=sum(d < 10 * lower for d in elapsed),
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -229,7 +322,7 @@ def main():
     parser.add_argument(
         "--full",
         action="store_true",
-        help="include sweeps, warm replays and uncached baselines",
+        help="include both full sweeps, the forecast sweep, replays and uncached baselines",
     )
     args = parser.parse_args()
     data = load(args.inputs)
@@ -244,13 +337,31 @@ def main():
             for stem in ("", "release-")
         ]
         restarts = RESULTS / "restarts.jsonl.gz"
-        require(
-            load([pairs[-1][0]])[0]["manifest"]["engine_sha256"] == engine,
-            "different release",
-        )
+        tables = [load([p])[0] for p, _ in pairs]
+        require(tables[-1]["manifest"]["engine_sha256"] == engine, "different release")
         for w, t in enumerate(verify(pairs), 1):
             prices[w] = min(prices.get(w, t), t)
-        report(free, prices, cold_target(restarts, {engine}))
+        forecast = load([RESULTS / "forecast-steps.json.gz"])[0]
+        edges, replays = augment(prices, tables, forecast)
+        print(edges, "additional forecast steps and", replays, "complete replays")
+        print("Uncached baseline")
+        target = cold_target(restarts, {engine})
+        report(free, prices, target)
+        stamps = [
+            r["us"]
+            for trial in load([restarts])
+            for run in trial["runs"]
+            if run["profile"] == "original"
+            for r in run["rows"][18:]
+        ]
+        for result in compare_clocks(prices, max(free), stamps):
+            print(
+                {
+                    k: round(float(v), 6) if isinstance(v, Fraction) else v
+                    for k, v in result.items()
+                }
+            )
+    print("Original baseline")
     report(free, prices, 10 * reference())
 
 

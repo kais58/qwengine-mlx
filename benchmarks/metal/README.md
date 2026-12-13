@@ -183,6 +183,10 @@ Add `--table` to format the comparison as Markdown. With a full Git checkout, th
 
 The comparison reports all 108 paired requests per workload and profile. It also checks the least favorable combination for each of the 18 tasks. This pairs the **slowest new run** with the **fastest original run** of that same task across all six launches. It gives the original a one-microsecond shorter interval and the candidate a one-microsecond longer interval to cover the client’s timestamp rounding. The minimum uses exact fractions. This covers 648 possible pairings of the measurements, with no assumption that they are independent samples. A file qualifies for the strict 10× count only if every pairing reaches 10× and both builds always returned the expected bytes, finish reason and counts.
 
+In the JSON summary, `decode_vs_10` and `wall_vs_10` compare the paired medians from each of the six launches against a 10× gain. Ties drop out of the two-sided sign test. Each order counts once. The [test assumes independent signs](results/2026-12-13-studio/UPSTREAM.md) and measures repeatability on these inputs.
+
+The `wall_budget` fields use **sums** over the requests. Let `A` be the original total time, `F` the new time through each first event and `D` the new time afterward. Speeding up the second phase by a factor `g` gives `F + D/g`. To reach 10× by changing that phase alone, a run short of the target needs `g ≥ 10D/(A − 10F)`. Exchanging the two phases gives the other threshold. A value of one means the target is already met. A null value means the fixed phase alone uses the budget.
+
 [Measure initial work](first_event.py) in a separate set of six matching runs. The client creates a marker after reading the first nonempty answer or reasoning event. The worker checks for that marker before each step. A step that has already started can finish for free in the calculation, including any uninterrupted chain of single-token lookahead. This deliberately overestimates the amount of free work. The two processes do not need synchronized clocks.
 
 ```bash
@@ -194,6 +198,8 @@ python3 -IS "$b/check_first_event.py" "$out"/marker-*.jsonl
 ```
 
 The [checker](check_first_event.py) first makes every measured segment available at any position, any number of times, with free truncation. It returns the cheapest serial schedule. It then allows fractions of a segment for proportional cost. If the fastest segment produces `w` tokens in `t` nanoseconds, even that more generous calculation must spend at least `k × t / w` nanoseconds on `k` remaining tokens. This follows by adding the time inequalities for all segments used. The checker reports the resulting rate and the minimum share of that time that would still need to be eliminated to reach 10×. Neither calculation restricts the speed of an unmeasured implementation.
+
+With the complete archived data, `python3 -IS "$b/check_first_event.py" --full` adds both through-128 sweeps, the forecast study, the individual warm replay steps and the times for whole 384-token replays. The solver may use a complete replay as one operation. The fractional calculation can buy part of that replay at the same average time per token. The last comparison lengthens every original stream clock by one microsecond. It checks streaming gain with the largest observed allowance for work before the marker, and whole-request gain with free prompt processing and **all 384 tokens charged**. Both checks permit the same fastest measurements on every prompt.
 
 ## Greedy comparisons
 

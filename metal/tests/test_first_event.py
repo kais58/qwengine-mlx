@@ -10,7 +10,15 @@ from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
-from check_first_event import divisible, segments, solve  # noqa: E402
+from check_first_event import (
+    CASES,
+    N,
+    augment,
+    compare_clocks,
+    divisible,
+    segments,
+    solve,
+)  # noqa: E402
 from first_event import Marker, Monitor  # noqa: E402
 
 
@@ -122,6 +130,65 @@ class PrefixTests(unittest.TestCase):
         for free in (0, True, 384):
             with self.assertRaises(ValueError):
                 divisible(prices, free, 1)
+
+    def test_forecast_steps_and_whole_replays_can_both_improve_the_bound(self):
+        def case(t, replay):
+            plan = dict(
+                widths=[1] * N,
+                cost_ns=N * t,
+                potential=[t * i for i in range(N, -1, -1)],
+                replay_ns=[replay + 1, replay, replay + 2],
+            )
+            return dict(
+                reference=dict(answer="reference"),
+                ns=[[t]] * N,
+                perfect128=plan,
+                perfect8=plan,
+                recorded=plan,
+                ideal=plan,
+            )
+
+        def table(t, replay):
+            return dict(
+                manifest=dict(device="M4"), cases={k: case(t, replay) for k in CASES}
+            )
+
+        first, second, forecast = table(5, 800), table(4, 900), table(3, 850)
+        prices = {1: 4}
+        self.assertEqual(augment(prices, [first, second], forecast), (6 * N, 144))
+        self.assertEqual(prices, {1: 3, N: 800})
+        costs, _ = solve(prices)
+        self.assertEqual(costs[250], 750)
+        self.assertEqual(costs[300], 800)
+        self.assertEqual(divisible(prices, 8, 10**9)[0], N)
+        for bad in (
+            dict(cost_ns=N),
+            dict(widths=[1] * (N - 1)),
+            dict(replay_ns=[1, 0, 3]),
+            dict(replay_ns=[1, 2]),
+        ):
+            wrong = deepcopy(forecast)
+            wrong["cases"]["code_off"]["ideal"].update(bad)
+            with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
+                augment({}, [first, second], wrong)
+        forecast["manifest"]["device"] = "other"
+        with self.assertRaisesRegex(ValueError, "different forecast"):
+            augment({}, [first, second], forecast)
+
+    def test_all_original_clocks_get_the_rounding_allowance(self):
+        # 1000 ns per generated token. Give away four tokens for decode.
+        clocks = [[0, 100, 3899]] * 107 + [[0, 100, 3999]]
+        wall, decode = compare_clocks({128: 128000}, 4, clocks)
+        self.assertEqual(wall["charged"], 384)
+        self.assertEqual(wall["below_10"], 0)
+        self.assertEqual(decode["median_ns"], 3800000)
+        self.assertEqual(decode["fractional_gain"], 10)
+        self.assertEqual(decode["slowest_gain"], Fraction(390, 38))
+        self.assertEqual(decode["below_10"], 0)
+        one_short = [[0, 100, 3898]] * 107 + clocks[-1:]
+        _, decode = compare_clocks({128: 128000}, 4, one_short)
+        self.assertEqual(decode["below_10"], 107)
+        self.assertLess(decode["gain"], decode["fractional_gain"])
 
     def test_long_pipeline_can_be_reused_and_can_overrun(self):
         cost, paths = solve({1: 10, 5: 12, 131: 17}, n=384)
