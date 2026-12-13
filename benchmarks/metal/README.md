@@ -45,6 +45,12 @@ python3 -IS benchmarks/metal/progress.py report "$out" --json
 
 A gain above one means a higher rate, more correct or matching answers, or less time. With `--previous`, the control column shows how the unchanged original performed between those same runs. It can help identify shifts in machine speed. A dash marks a comparison involving a zero count. Each code stream contributes its single longest gap to the p95 gap column. For the concurrency tests, each 32-slot worker uses ordinary batched decoding. The single-decoder matching worker queues simultaneous requests. The full cold comparison and the answer grading use a single active decoder with the original, matching and fast settings. All four comparisons verify input identity, counts and the worker revision.
 
+### How much faster would a whole request have to get?
+
+In the cold results, `wall_budget` uses the sum of request times. The `median_budget` entries give exact fractions for the median. Each asks how much faster a single phase must run to make total time one tenth of the original. `first_only` scales the time from submission through first content. `after_first_only` scales the time from that event to completion. The other phase keeps its recorded time for every request. A null result means no finite speedup of that phase suffices.
+
+The [calculator](compare_restarts.py) uses integer microseconds. If the variable phase takes a fraction `f` of its recorded time, every request time is a line `A + f B`. The median is continuous and nondecreasing in `f`. Unless the current run already meets the budget, the last feasible fraction must be where the middle line reaches the budget or, with an even number of requests, where the average of two middle lines does. The calculator enumerates those intersections as exact fractions, sorts them and checks the actual median at the boundary. This accounts for different requests moving into the middle as the phase gets faster.
+
 ## Run
 
 Start the Mac server with the profile you intend to measure, wait for readiness, and set `CHECKPOINT` to the local MLX checkpoint directory. Run the client on the server host to minimize network timing effects. All prompts are synthetic. The default endpoint is `http://127.0.0.1:8080/v1` and the model is `qwen4`. Override them with `--url` and `--model`. The client reads `OPENAI_API_KEY` when the endpoint requires it.

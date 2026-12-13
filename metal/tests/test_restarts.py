@@ -1,6 +1,9 @@
 """Check the clocks and the evidence for the fresh worker comparison."""
 
 from copy import deepcopy
+from fractions import Fraction
+from random import Random
+from statistics import median
 from pathlib import Path
 import sys
 import unittest
@@ -172,6 +175,36 @@ class RestartTests(unittest.TestCase):
         self.assertIsNone(budget(101, 102)["required_after_first_gain"])
         self.assertEqual(budget(50, 100)["required_after_first_gain"], 1)
         self.assertEqual(budget(50, 90)["required_first_phase_gain"], 1)
+
+    def test_median_phase_cut_can_change_middle_requests(self):
+        # A different pair sets the median as the first phase gets cheaper.
+        rows = [
+            dict(us=[0, a, a + b]) for a, b in [(100, 1), (80, 20), (20, 82), (1, 103)]
+        ]
+        original = [dict(us=[0, 2, 710])] * 4
+        self.assertEqual(check.median_budget(rows, original)["first_only"], "5/2")
+        self.assertEqual(check.minimum_phase_gain([100], [0], 2000), 1)
+        self.assertIsNone(check.minimum_phase_gain([100], [1], 2000))
+        self.assertIsNone(check.minimum_phase_gain([110], [1], 2000))
+
+    def test_median_bound_against_a_grid_including_ties_and_zero_wait(self):
+        rng = Random(4452)
+        for n in range(1, 9):
+            for _ in range(20):
+                a, b = [[rng.randrange(20) for _ in range(n)] for _ in range(2)]
+                budget = rng.randrange(1, 600)
+                answer = check.minimum_phase_gain(a, b, budget)
+                probes = [Fraction(x, 3) for x in range(3, 36)]
+                if answer and answer > 1:
+                    probes.extend([answer, (answer * 999 + 1) / 1000])
+                for gain in probes:
+                    elapsed = median(
+                        fixed + variable / gain
+                        for fixed, variable in zip(a, b, strict=True)
+                    )
+                    self.assertEqual(
+                        20 * elapsed <= budget, answer is not None and answer <= gain
+                    )
 
     def test_rejects_missing_or_mismatched_runs(self):
         with self.assertRaises(ValueError):

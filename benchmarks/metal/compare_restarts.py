@@ -3,7 +3,7 @@
 import argparse
 from fractions import Fraction
 import gzip
-from itertools import pairwise
+from itertools import combinations, pairwise
 import json
 from pathlib import Path
 import re
@@ -209,6 +209,68 @@ def paired_launches(rows, baseline):
     )
 
 
+def middle_sum(times):
+    """Twice the median, in integer clock units."""
+    s = sorted(times)
+    return s[(len(s) - 1) // 2] + s[len(s) // 2]
+
+
+def minimum_phase_gain(fixed, variable, budget):
+    """Least common speedup of the variable phase for a 10x median wall gain.
+
+    The budget is twice the original median in microseconds. As a function
+    of the reciprocal gain, each request time is a line. The median is
+    continuous and monotone. At its first feasible gain a middle line
+    (two lines for an even count) must attain the target from above.
+    """
+    pairs = list(zip(fixed, variable, strict=True))
+    require(
+        pairs and budget > 0 and min(fixed) >= 0 and min(variable) >= 0,
+        "invalid phase durations or budget",
+    )
+
+    def feasible(gain):
+        n, d = gain.numerator, gain.denominator
+        return 10 * middle_sum(n * a + d * b for a, b in pairs) <= n * budget
+
+    if feasible(Fraction(1)):
+        return Fraction(1)
+    if 10 * middle_sum(fixed) > budget:
+        return None
+    choices = ((r, r) for r in pairs) if len(pairs) % 2 else combinations(pairs, 2)
+    roots = sorted(
+        {
+            Fraction(10 * (b + d), budget - 10 * (a + c))
+            for (a, b), (c, d) in choices
+            if 0 < budget - 10 * (a + c) < 10 * (b + d)
+        }
+    )
+    lo, hi = 0, len(roots)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if feasible(roots[mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    return roots[lo] if lo < len(roots) else None
+
+
+def median_budget(rows, baseline):
+    budget = middle_sum(r["us"][-1] - r["us"][0] for r in baseline)
+    first = [r["us"][1] - r["us"][0] for r in rows]
+    rest = [r["us"][-1] - r["us"][1] for r in rows]
+
+    def required(fixed, variable):
+        value = minimum_phase_gain(fixed, variable, budget)
+        return None if value is None else str(value)
+
+    return dict(
+        target_us=str(Fraction(budget, 20)),
+        first_only=required(rest, first),
+        after_first_only=required(first, rest),
+    )
+
+
 def wall_budget(rows, baseline):
     """Find the phase speedup needed for a 10x reduction in total time.
 
@@ -266,6 +328,7 @@ def summarize(rows, baseline, targets):
         min_pair=min(gains),
         wall_gain=median(old_wall) / median(wall),
         wall_budget=wall_budget(rows, baseline),
+        median_budget=median_budget(rows, baseline),
         **paired_launches(rows, baseline),
         above_10=sum(x >= 10 for x in gains),
         matching_above_10=sum(x >= 10 and m for x, m in zip(gains, same, strict=True)),
