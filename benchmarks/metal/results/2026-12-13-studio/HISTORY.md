@@ -26,7 +26,7 @@ Gains divide the medians by the corresponding original measurements, reversing t
 
 [Extra matching requests](series-latest-probe.jsonl.gz) and [fast requests](series-fast-probe.jsonl.gz) used a [separate observer](../../history_audit.py). It saw [495 matching steps](series-latest-steps.jsonl.gz) and [163 fast steps](series-fast-steps.jsonl.gz). In fast mode the target accepted 35,805 of 40,703 tokens guessed by repeating a sequence. It accepted 70 guesses copied from the prompt and 450 from the draft. Add one target choice per step to account for all 36,488 output tokens. These extra runs are excluded from the timing table.
 
-The [matching trace](series-latest-steps.jsonl.gz) also explains the two slower SQL requests at 408.66 and 315.22 tokens/s. On 72 occasions the next step after a fully accepted cycle tried to copy an earlier example. The position and wording fit but the numbers in the example were out of date.
+The [matching trace](series-latest-steps.jsonl.gz) also explains the two slower SQL requests at 408.66 and 315.22 tokens/s. On 72 occasions the next step after a fully accepted cycle tried to copy an earlier example. The position and wording fit but the numbers in the example were out of date. The [follow-up comparison](SEQUENCES.md) measures the fix and checks twelve additional requests.
 
 ## New code, prose and JSON
 
