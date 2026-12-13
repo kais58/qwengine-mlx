@@ -5,6 +5,7 @@ import math
 import re
 from collections import deque
 from contextlib import nullcontext
+from itertools import islice
 
 import mlx.core as mx
 
@@ -29,9 +30,10 @@ class Lookup:
         self.prompt = list(prompt)
         self.tokenizer = tokenizer
         self.width = width
-        self.index = {}
-        for i in range(6, len(prompt)):
-            self.index.setdefault(tuple(prompt[i - 6 : i]), []).append(i)
+        # Keep only the most recent occurrence, as in upstream 34f8126.
+        # The last possible key must have at least one token after it.
+        windows = zip(*(islice(prompt, j, None) for j in range(6)))
+        self.index = dict(zip(windows, range(6, len(prompt))))
         self.continuation = self.origin = None
         self.anchor = None
         self.hints = None
@@ -215,25 +217,37 @@ class Lookup:
                 return ()
         return tuple(i + high + 12 for i in positions)
 
+    def _match(self, tokens, wanted):
+        key = tuple(tokens[-6:])
+        pos = self.index.get(key)
+        if pos is None or wanted is None or pos == wanted:
+            return pos
+        # After a change, check the allowed neighborhood directly. Ascending
+        # order keeps the earlier occurrence when two are equally close.
+        near = range(max(6, wanted - 24), min(len(self.prompt), wanted + 25))
+        return min(
+            (i for i in near if tuple(self.prompt[i - 6 : i]) == key),
+            key=lambda i: abs(i - wanted),
+            default=None,
+        )
+
     def propose(self, tokens, room):
         pos = self.continuation
         confident = pos is not None
         if pos is None:
-            matches = self.index.get(tuple(tokens[-6:]))
-            if not matches:
-                return []
-            pos = matches[-1]
+            wanted = None
             if self.anchor is not None:
                 previous, length = self.anchor
                 advance = len(tokens) - length
                 if advance < 48:
                     wanted = previous + advance
-                    pos = min(matches, key=lambda i: abs(i - wanted))
-                    if abs(pos - wanted) > 24:
-                        return []
-                    confident = abs(pos - wanted) <= 4
-                    if self.change:
-                        self._learn(tokens, pos)
+            pos = self._match(tokens, wanted)
+            if pos is None:
+                return []
+            if wanted is not None:
+                confident = abs(pos - wanted) <= 4
+                if self.change:
+                    self._learn(tokens, pos)
             if self.hints is None:
                 self._edit_hints(pos)
                 self.hints = self._breakpoints(pos - (len(tokens) - len(self.prompt)))

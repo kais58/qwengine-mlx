@@ -2,6 +2,7 @@
 
 import unittest
 from copy import copy
+from random import Random
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -306,6 +307,42 @@ class LookupTests(unittest.TestCase):
         self.assertGreater(len(block), 327)
         self.assertLess(len(block), 360)
         self.assertEqual(block, source[72 : 72 + len(block)])
+
+    def test_compact_index_agrees_with_all_source_occurrences(self):
+        rng = Random(813)
+        for prompt in (
+            [],
+            list(range(6)),
+            list(range(7)),
+            [0] * 1600,
+            [1, 2, 3, 4] * 64,
+            rng.choices(range(3), k=1800),
+        ):
+            lookup = Lookup(tuple(prompt), 128)
+            by_key = {}
+            for i in range(6, len(prompt)):
+                by_key.setdefault(tuple(prompt[i - 6 : i]), []).append(i)
+            self.assertEqual(len(lookup.index), len(by_key))
+            for i in range(len(prompt) + 1):
+                seen = prompt[:i]
+                matches = by_key.get(tuple(seen[-6:]), [])
+                last = matches[-1] if matches else None
+                self.assertEqual(lookup._match(seen, None), last)
+                wanted = i + rng.randrange(-60, 61)
+                near = min(matches, key=lambda p: abs(p - wanted), default=None)
+                if near is not None and abs(near - wanted) > 24:
+                    near = None
+                self.assertEqual(lookup._match(seen, wanted), near)
+
+    def test_equal_distance_uses_earlier_match_and_checks_both_endpoints(self):
+        sequence = list(range(6))
+        prompt = (sequence + [7] * 42) * 2
+        lookup = Lookup(prompt, 128)
+        self.assertEqual(lookup._match(sequence, None), 54)
+        self.assertEqual(lookup._match(sequence, 30), 6)
+        self.assertEqual(lookup._match(sequence, 31), 54)
+        self.assertEqual(lookup._match(sequence, 78), 54)
+        self.assertIsNone(lookup._match(sequence, 79))
 
     def test_prefer_nearby_copy_after_mismatch(self):
         source = list(range(250))
