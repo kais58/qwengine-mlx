@@ -1,0 +1,10 @@
+{"offset": 55, "width": 9, "keep": 9, "logits": 2234880, "different": 0, "identical_state_arrays": 102}
+{"offset": 61, "width": 16, "keep": 16, "logits": 3973120, "different": 0, "identical_state_arrays": 102}
+{"offset": 384, "width": 33, "keep": 32, "logits": 7946240, "different": 0, "identical_state_arrays": 102}
+{"offset": 511, "width": 24, "keep": 24, "logits": 5959680, "different": 0, "identical_state_arrays": 102}
+{"offset": 1016, "width": 32, "keep": 32, "logits": 7946240, "different": 0, "identical_state_arrays": 102}
+{"offset": 1023, "width": 64, "keep": 63, "logits": 15644160, "different": 0, "identical_state_arrays": 102}
+{"offset": 2016, "width": 128, "keep": 102, "logits": 25328640, "different": 0, "identical_state_arrays": 102}
+{"offset": 2600, "width": 128, "keep": 128, "logits": 31784960, "different": 0, "identical_state_arrays": 102}
+{"offset": 8191, "width": 64, "keep": 43, "logits": 10677760, "different": 0, "identical_state_arrays": 102}
+{"offset": 16416, "width": 32, "keep": 9, "logits": 2234880, "different": 0, "identical_state_arrays": 102}
