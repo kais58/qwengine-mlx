@@ -30,6 +30,21 @@ All 18 single-client calls selected the requested function with the expected cit
 
 Before testing the shortcut we separately compared [68ea485](schema-before.jsonl.gz) and [3fba9dc](schema-after.jsonl.gz) on the first 80 requests. All 74 successful responses and six expected rejections agreed. Of 28 cases with a specified JSON value, **26 were correct**. At each reasoning setting the model missed the same string containing a line feed. The output was valid JSON. The decoded string still differed from the request.
 
+## Building the JSON mask
+
+The [next upstream update](https://github.com/totally-tim/qwengine-dual-sparks/commit/c67defcd80ea6c27d99ae8bb446baf4f1e3cfd3b) speeds up a separate part of the optional route. For tokens made entirely of JSON whitespace, the matcher can compare their byte length directly to the largest space remaining on any valid grammar path. The gap limit is 32 bytes. A token containing a quote or other punctuation still needs a parser check.
+
+We built the [host tests](../../../../tests/test_structured_output.cpp) twice with Apple Clang on the M4 Max. Only the [matcher implementation](https://github.com/kais58/qwengine-mlx/commit/b921239) differed. Both passed the synthetic schemas, 60 randomized walks, mixed whitespace and punctuation, and bit-for-bit checks against the brute-force parser for all 248,077 vocabulary entries. The tests include two different JSON prefixes at each gap size from zero to 32 bytes.
+
+| Time to construct one mask, µs | Original | Byte allowance | Ratio |
+| --- | ---: | ---: | ---: |
+| Mean | 39.41 | 15.67 | 2.52× |
+| Median | 13.21 | 10.42 | 1.27× |
+| 95th percentile | 146.21 | 39.48 | 3.70× |
+| Maximum | 150.35 | 48.60 | 3.09× |
+
+Each [run](whitespace.txt) takes the best of five warm calls at each of 49 positions in one order with nested items. Each table entry is the median of the corresponding statistic from four runs. To reproduce, run the [host comparison](../../README.md#missing-dgx-workloads-on-the-studio) twice in the given order. Only the CPU mask construction was timed. This gives no estimate of the speedup for an entire model response.
+
 ## Reproduction
 
 Build the [benchmark server and its C++ matcher](../../README.md#missing-dgx-workloads-on-the-studio) and run it with `--max-running 6 --prompt-cache-entries 0 --prompt-cache-mib 0`. Use the same client for both versions. To reproduce the control, use the schema server at [35d607c](https://github.com/kais58/qwengine-mlx/commit/35d607c28f28cc363982c97eb6d0d63d97d343ab). Choose a new output file for every run.

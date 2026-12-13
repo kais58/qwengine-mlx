@@ -1,0 +1,8 @@
+1 control   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=39.2958 us p50=13.208 us p95=149.125 us max=150.166 us
+2 test-matcher   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=15.7194 us p50=10.333 us p95=39.125 us max=45.959 us
+3 test-matcher   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=15.6131 us p50=10.375 us p95=39.584 us max=49 us
+4 control   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=39.528 us p50=13.041 us p95=147.083 us max=151.25 us
+5 control   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=38.9056 us p50=13.333 us p95=145.333 us max=150.542 us
+6 test-matcher   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=15.5739 us p50=10.458 us p95=39.375 us max=48.208 us
+7 test-matcher   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=16.1198 us p50=10.709 us p95=45.042 us max=49.708 us
+8 control   real Qwen4 248K bit-for-bit oracle PASS (49 steps): mask latency mean=39.7406 us p50=13.208 us p95=144.333 us max=148.167 us
