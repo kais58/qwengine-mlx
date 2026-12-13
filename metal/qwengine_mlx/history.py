@@ -49,36 +49,44 @@ def _split(tokens, zero):
     return shape, values, []
 
 
-def _counters(values, size, period, span):
-    """Infer constant steps and check the spelling of every complete number."""
-    result = {}
-    for i in range(size - period, size):
-        if i not in values:
+def _template(shape, values, starts, length):
+    """Use only a prefix that agrees across three or more earlier spans."""
+    pattern = []
+    for offset in range(length):
+        token = shape[starts[0] + offset]
+        if any(shape[i + offset] != token for i in starts[1:]):
+            break
+        if token != -1:
+            pattern.append(token)
             continue
-        last, _ = values[i]
-        step = last - values[i - period][0]
-        previous = [values[j] for j in range(i, i - span, -period)]
+        previous = [values[i + offset] for i in starts]
+        last = previous[0][0]
+        step = last - previous[1][0]
         width = max(w if w > len(str(x)) else 0 for x, w in previous)
-        for age, (x, w) in enumerate(previous):
-            if x != last - age * step or len(str(x).zfill(width)) != w:
-                return None
-        result[i] = last, step, width
-    return result
+        if any(
+            x != last - age * step or len(str(x).zfill(width)) != w
+            for age, (x, w) in enumerate(previous)
+        ):
+            break
+        pattern.append((last, step, width))
+    return pattern
 
 
-def _forecast(shape, numbers, period, zero, limit):
+def _forecast(pattern, zero, limit, *, repeat):
     out = []
     turn = 1
-    while len(out) < limit:
-        for i in range(len(shape) - period, len(shape)):
-            if shape[i] != -1:
-                out.append(shape[i])
+    while len(out) < limit and pattern:
+        for field in pattern:
+            if isinstance(field, int):
+                out.append(field)
                 continue
-            last, step, width = numbers[i]
+            last, step, width = field
             value = last + turn * step
             if value < 0:
                 return out[:limit]
             out.extend(zero + ord(c) - 48 for c in str(value).zfill(width))
+        if not repeat:
+            break
         turn += 1
     return out[:limit]
 
@@ -104,10 +112,11 @@ def continuation(tokens, zero, limit):
         for period in range(1, p + 1):
             if p % period or (period < p and shape[-p:-period] != shape[period - p :]):
                 continue
-            numbers = _counters(values, n, period, span)
-            if numbers is None:
+            starts = range(n - period, n - span - 1, -period)
+            pattern = _template(shape, values, starts, period)
+            if len(pattern) != period:
                 continue
-            proposal = _forecast(shape, numbers, period, zero, limit + len(pending))
+            proposal = _forecast(pattern, zero, limit + len(pending), repeat=True)
             if proposal[: len(pending)] == pending:
                 return proposal[len(pending) :]
     return []
@@ -137,6 +146,41 @@ class Repetitions:
             self.confident = False
             self.next_check = len(tokens) + 8
         return proposal
+
+    def extend(self, tokens, draft, room):
+        """Continue a full draft when earlier rows share the same field.
+
+        Match the suffix of the draft against the committed part of this
+        answer, then require three earlier continuations to agree. Do not
+        reuse the forecast itself or infer anything past a changing field.
+        """
+        bound = min(self.width, room, 32) - len(draft) - 1
+        if bound < 4 or len(tokens) < self.start + 32:
+            return []
+        past = tokens[max(self.start, len(tokens) - _WINDOW) :]
+        shape, values, pending = _split(past + draft, self.zero)
+        # Collapsing decimal runs can only reduce the length. Removing this
+        # many symbols excludes every uncommitted token from the examples.
+        end = len(shape) - len(draft)
+        for width in (8, 4, 2):
+            key = shape[-width:]
+            starts = []
+            for i in range(end - 1, width - 1, -1):
+                if shape[i - width : i] == key:
+                    starts.append(i)
+                    if len(starts) == 3:
+                        break
+            if len(starts) < 3:
+                continue
+            a, b, c = starts
+            limit = bound + len(pending)
+            length = min(end - a, a - b, b - c, limit)
+            pattern = _template(shape, values, starts, length)
+            out = _forecast(pattern, self.zero, limit, repeat=False)
+            if len(out) >= 4 + len(pending) and out[: len(pending)] == pending:
+                return out[len(pending) :]
+            break
+        return []
 
     def observe(self, position, width, accepted):
         self.confident = width == accepted

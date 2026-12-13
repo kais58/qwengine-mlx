@@ -61,6 +61,35 @@ class HistoryTests(unittest.TestCase):
         for limit in range(10):
             self.assertLessEqual(len(continuation(past, ZERO, limit)), limit)
 
+    def test_extend_a_draft_across_a_counter_up_to_a_variable_field(self):
+        past = encode(
+            "alpha | row 007 name: red | row 008 name: green | row 009 name: blue"
+        )
+        draft = encode(" | row ")
+        history = Repetitions(0, 128, TOKENIZER)
+        self.assertEqual(history.extend(past, draft, 128), encode("010 name: "))
+        self.assertFalse(history.extend(past, draft, 11))
+        self.assertEqual(history.extend(past, draft, 12), encode("010 "))
+        # A partially predicted column must agree up to the last digit.
+        self.assertEqual(
+            history.extend(past + encode(" |"), encode(" row 01"), 64),
+            encode("0 name: "),
+        )
+        self.assertEqual(history.extend(past + encode(" |"), encode(" row 12"), 64), [])
+        small = Repetitions(0, 16, TOKENIZER)
+        self.assertEqual(small.extend(past, draft, 100), encode("010 name"))
+
+    def test_no_extension_from_an_unverified_occurrence_or_another_prompt(self):
+        prompt = encode("line | row 006 name: x | row 007 name: red")
+        past = encode(" | row 008 name: green | row 009 name: blue")
+        history = Repetitions(len(prompt), 128, TOKENIZER)
+        self.assertFalse(history.extend(prompt + past, encode(" | row "), 128))
+        # Three examples disagree on a number. Do not guess the column.
+        bad = encode("line | row 002 name: red")
+        history = Repetitions(0, 128, TOKENIZER)
+        self.assertFalse(history.extend(bad + past, encode(" | row "), 128))
+        self.assertFalse(history.extend(past, encode("row row"), 128))
+
     def test_only_the_current_completion_contributes(self):
         prompt = encode("xx 1, xx 2, xx 3, xx 4, ")
         history = Repetitions(len(prompt), 128, TOKENIZER)

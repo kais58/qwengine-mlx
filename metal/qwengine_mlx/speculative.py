@@ -531,6 +531,19 @@ class VerifiedRow:
                     adaptive=self.adaptive,
                 )
                 self.features = None
+                if (
+                    self.adaptive
+                    and self.repetitions
+                    and len(proposal) == 7
+                    and room >= 12
+                ):
+                    # The adaptive drafter already evaluated all seven IDs.
+                    # Extend them locally without a second neural pass.
+                    extra = self.repetitions.extend(
+                        self.tokens, proposal.tolist(), room
+                    )
+                    if extra:
+                        proposal = mx.concatenate([proposal, mx.array(extra)])
             ids = mx.concatenate([mx.array([anchor]), proposal.astype(mx.int32)])
             if not lookup and not self.adaptive:
                 # Overlap the draft GPU pass with construction of the target graph.

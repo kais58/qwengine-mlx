@@ -827,6 +827,43 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(actual, prefix + expected)
         self.assertCacheClose(cache, self.prefill(actual))
 
+    def test_partial_commit_in_the_extension_of_a_neural_draft(self):
+        prefix = list(range(17))
+        tokenizer = SimpleNamespace(
+            encode=lambda s, **kw: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        past = tokenizer.encode(
+            "alpha | row 007 name: red | row 008 name: green | row 009 name: blue"
+        )
+        draft = tokenizer.encode(" | row ")
+        gen = SimpleNamespace(
+            request=SimpleNamespace(
+                tokens=prefix,
+                params=GenerationParams(temperature=0, match_greedy=True),
+                text_state="text",
+            ),
+            prompt_cache=self.prefill((prefix + past)[:-1]),
+            max_tokens=192,
+            eos_token_ids=frozenset(),
+            num_computed=0,
+        )
+        drafter = Mock()
+        drafter.propose.return_value = mx.array(draft)
+        drafter.features.side_effect = lambda count: mx.zeros((count, 2))
+        limits = {"MLX_MAX_OPS_PER_BUFFER": 600}
+        row = VerifiedRow(self.model, gen, tokenizer, limits, drafter, 128, 8)
+        row.tokens.extend(past)
+        # Keep the draft and two extra digits, then correct the third one.
+        target = draft + tokenizer.encode("019 name: q")
+        with patch.object(row, "_choose", return_value=mx.array(target)):
+            taken = row._block(len(past), 32, [])
+        self.assertEqual(row.verify.width, len(target))
+        self.assertEqual(taken, draft + tokenizer.encode("019"))
+        drafter.propose.assert_called_once()
+        drafter.features.assert_called_once_with(len(taken))
+        self.assertCacheClose(row.cache, self.prefill(prefix + past + taken[:-1]))
+
     def test_incorrect_order(self):
         cache = self.prefill([1, 2])
         verify = Verifier(self.model)
