@@ -128,9 +128,61 @@ def measure(args, trace):
     return dict(worker=engine, rows=results)
 
 
+def check_frame(row, limit, messages):
+    from edit_suite import digest
+
+    # The long input is rendered by the checkpoint tokenizer in Run.ledger().
+    expected = (
+        "0b2aa6fdb730f2fa50bf8bb7f08e394e608a61f04203a6719e835904fe27e2b9"
+        if messages is None
+        else digest(json.dumps(messages, sort_keys=True))
+    )
+    if (
+        row["prompt_sha256"] != expected
+        or row["effort"] != "off"
+        or row["limit"] != limit
+        or row["reasoning_chars"] != 0
+    ):
+        raise ValueError("wrong input or settings")
+    n = row["prompt"] + row["tokens"]
+    if row["passes"][-1][:2] != [n - 1, 1]:
+        raise ValueError("trace does not end on the final token")
+
+
+def check_calls(start, width, limit, labels):
+    # Validate the observed calls, including their order. Do not use the
+    # production dispatcher to synthesize missing events.
+    end = start + width
+    if "native" in labels:
+        index = [name for name in labels if name not in ("native", "sparse")]
+        if index not in (
+            ["keys"],
+            ["full", "keys"],
+            ["keys", "matrix"],
+            ["keys", "tiled"],
+        ):
+            raise ValueError("unexpected native index")
+        expected = ["native", *index]
+        if end > 2048:
+            expected.append("sparse")
+    else:
+        if width > limit:
+            raise ValueError("excess verification width")
+        expected = ["keys"]
+        if end > 2048:
+            expected.append("rank")
+        if start < 2048:
+            expected.append("dense")
+        if end > 2048:
+            expected.append("indexed")
+    if labels != expected:
+        raise ValueError("unexpected call sequence")
+
+
 def check(data):
     from edit_suite import digest, edit_case
     from long_edits import ledger_edit
+    from suite import PROMPTS, msg
 
     # The code digest is from the ordinary worker in precision-audit.json.
     expected = (
@@ -138,13 +190,31 @@ def check(data):
             "code",
             49,
             384,
+            384,
+            msg(PROMPTS["code"]),
             "e78539f5616108ec0b6f9cbb549c7002dff26e83b35969e679878d9b30961f82",
         ),
-        ("edit-64", 1627, 1548, digest(edit_case(64, 93, "update")[1])),
-        ("edit-192", 4602, 4523, digest(edit_case(192, 93, "update")[1])),
-        ("ledger", 123948, 3046, digest(ledger_edit(120832)[1])),
+        (
+            "edit-64",
+            1627,
+            1548,
+            2304,
+            edit_case(64, 93, "update")[0],
+            digest(edit_case(64, 93, "update")[1]),
+        ),
+        (
+            "edit-192",
+            4602,
+            4523,
+            6400,
+            edit_case(192, 93, "update")[0],
+            digest(edit_case(192, 93, "update")[1]),
+        ),
+        ("ledger", 123948, 3046, 4352, None, digest(ledger_edit(120832)[1])),
     )
-    for row, (name, prompt, tokens, answer) in zip(data["rows"], expected, strict=True):
+    for row, (name, prompt, tokens, cap, messages, answer) in zip(
+        data["rows"], expected, strict=True
+    ):
         if (
             row["case"] != name
             or row["cached"] != 0
@@ -180,6 +250,7 @@ def check(data):
                 width != 1024 or width * ((start + width) // 4) <= 24 * 1024**2
             ):
                 raise ValueError("unexpected staging")
+            check_calls(start, width, limit, labels)
             if "native" in labels:
                 path = "MLX sparse" if "sparse" in labels else "MLX dense"
             elif "dense" in labels:
@@ -189,6 +260,7 @@ def check(data):
             else:
                 raise ValueError("missing attention")
             combinations[(policy, path)] += 1
+        check_frame(row, cap, messages)
         print(name, row["prompt"], row["tokens"], dict(combinations))
 
 

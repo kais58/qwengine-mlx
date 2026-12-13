@@ -32,6 +32,29 @@ The [public benchmark report at 5f24fcf](https://github.com/totally-tim/qwengine
 
 In [36ffce0](https://github.com/totally-tim/qwengine-dual-sparks/commit/36ffce01402e4e2e932ef54fb612693a4d4f491d), the profiler started using the server’s own dispatch decisions. Our [path check](../../check_attention_paths.py) observes the index, cache update and attention calls on a fresh HTTP worker. This distinguishes a forced component comparison from the code paths taken by a request. The observer leaves the engine modules in place and does no timing.
 
+## Attention paths on a real request
+
+Four [recorded requests](observed-paths.json.gz) used a fresh [matching worker](https://github.com/kais58/qwengine-mlx/commit/3498ace61be4989335f51aea68bdfe7110862b0e) with prompt caching disabled. Only the 192-row update set `"match_greedy": false`. All ten full-attention layers took the same path within each of the **273 passes**. The observer checked this before keeping one row per pass. Each row gives the starting position, input width, verification limit and sequence of calls. Speculative blocks can overlap if the target rejects a guess.
+
+| Request | Input tokens | Generated tokens | Observed index work, in passes |
+| --- | ---: | ---: | --- |
+| Write Python code | 49 | 384 | 1 full projection and 90 updates of keys alone |
+| Update a 64-row file | 1,627 | 1,548 | 2 full projections, 4 updates of keys alone and 11 rankings |
+| Update a 192-row file, fast | 4,602 | 4,523 | 12 full projections and 2 rankings |
+| Update a file after a ledger | 123,948 | 3,046 | 15 full projections, 82 matrix scores, 25 tiled scores and 29 rankings |
+
+The 64-row update reached position 1,947 before a 128-position check. That pass ran [dense attention](../../../../metal/qwengine_mlx/attention.py) on the first 101 positions and indexed attention on the last 27. The wide checks on the fast request used MLX sparse attention. The [split score calculation](PREFILL.md) first appeared for 1,024 rows starting at 98,304 on the ledger. Its final 43-row prompt chunk used a single matrix again.
+
+The three files matched their independent targets in full. The code reply reached its 384-token cap and matched the ordinary reply. This verifies which calls ran and checks the answers. Use the uninstrumented trials for speed.
+
+```sh
+b=benchmarks/metal
+python3 -IS "$b/check_attention_paths.py" --candidate metal \
+  "$b/results/2026-12-13-studio/observed-paths.json.gz"
+.venv/bin/python "$b/check_attention_paths.py" --candidate metal \
+  --checkpoint "$CHECKPOINT" --draft "$DRAFT" paths.json
+```
+
 ## How to interpret the tests
 
 A correct file requires all expected bytes, including unchanged lines. An answer that matches ordinary decoding can still fail the task. A cache hit saves time reading the input. Token generation speed measures a different part of the request. For this reason the HTTP tests retain the first event and the end of the stream, and the [restart comparison](../../compare_restarts.py) disables the prompt cache entirely.
