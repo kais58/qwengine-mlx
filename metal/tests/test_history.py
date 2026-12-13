@@ -2,6 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from qwengine_mlx.history import Repetitions, continuation, digit_base
 
@@ -19,6 +20,48 @@ ZERO = ord("0")
 
 
 class HistoryTests(unittest.TestCase):
+    def test_only_a_fully_matched_cycle_can_outrank_a_new_prompt_match(self):
+        history = Repetitions(0, 128, TOKENIZER)
+        past = encode("".join(f"Item {i:03d} complete\n" for i in range(15)))
+        prompt = SimpleNamespace(
+            continuation=None, propose=Mock(return_value=encode("Item 000"))
+        )
+        self.assertEqual(history.choose(prompt, past, 200), (encode("Item 000"), False))
+        history.observe(len(past) - 64, 64, 64)
+        prompt.propose.reset_mock()
+        guessed, periodic = history.choose(prompt, past, 200)
+        self.assertTrue(periodic)
+        self.assertEqual(len(guessed), 127)
+        self.assertEqual(guessed[:18], encode("Item 015 complete\n"))
+        prompt.propose.assert_not_called()
+        # An existing copy retains priority, as do later anchors,
+        # an interrupted cycle and a room too small for the repeat.
+        prompt.continuation = 4
+        self.assertEqual(history.choose(prompt, past, 200), (encode("Item 000"), False))
+        prompt.continuation = None
+        self.assertEqual(
+            history.choose(prompt, past + [5], 200), (encode("Item 000"), False)
+        )
+        prompt.propose.return_value = [12]
+        self.assertEqual(history.choose(prompt, past, 2), ([12], False))
+        history.observe(len(past) - 42, 64, 42)
+        self.assertEqual(history.choose(prompt, past, 200), ([12], False))
+
+    def test_unmatched_cycle_falls_back_to_prompt_once_or_lets_draft_run(self):
+        history = Repetitions(0, 128, TOKENIZER)
+        past = list(range(100))
+        prompt = SimpleNamespace(
+            continuation=None, propose=Mock(return_value=[1, 2, 3])
+        )
+        history.observe(36, 64, 64)
+        self.assertEqual(history.choose(prompt, past, 200), ([1, 2, 3], False))
+        prompt.propose.assert_called_once_with(past, 200)
+        self.assertFalse(history.confident)
+        prompt.propose.reset_mock()
+        prompt.propose.return_value = []
+        self.assertEqual(history.choose(prompt, past, 200), ([], False))
+        prompt.propose.assert_called_once_with(past, 200)
+
     def test_digits_need_matching_encodings(self):
         self.assertIsNone(digit_base(None))
         self.assertEqual(digit_base(TOKENIZER), ZERO)

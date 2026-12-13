@@ -794,10 +794,12 @@ class VerifiedRow:
         lookup = []
         repeated = False
         if self.lookup and i > 0 and room > 1:
-            lookup = self.lookup.propose(self.tokens, room)
-            if not lookup and self.repetitions:
-                lookup = self.repetitions.propose(self.tokens, room)
-                repeated = bool(lookup)
+            if self.repetitions:
+                lookup, repeated = self.repetitions.choose(
+                    self.lookup, self.tokens, room
+                )
+            else:
+                lookup = self.lookup.propose(self.tokens, room)
         drafting = self.drafter is not None and self.retry_at is None
         block = i > 0 and room >= 2 and (lookup or drafting)
         if block and self.pending is None:

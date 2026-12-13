@@ -132,6 +132,25 @@ class Repetitions:
         self.next_check = start + _MIN_CONTEXT
         self.confident = False
 
+    def choose(self, prompt, tokens, room):
+        """Keep a verified cycle ahead of a new, possibly stale prompt match."""
+        # A single example in the prompt may share six tokens with every
+        # generated line, even though its numbers are now out of date. Give
+        # a complete periodic block first choice at its very next boundary.
+        continuing = (
+            self.confident
+            and len(tokens) == self.next_check
+            and prompt.continuation is None
+        )
+        if not continuing:
+            copy = prompt.propose(tokens, room)
+            if copy:
+                return copy, False
+        cycle = self.propose(tokens, room)
+        if cycle:
+            return cycle, True
+        return (prompt.propose(tokens, room) if continuing else []), False
+
     def propose(self, tokens, room):
         if len(tokens) < self.next_check or room < 4:
             return []
