@@ -89,11 +89,35 @@ class WaveTests(unittest.TestCase):
         self.assertEqual(item["same"], 539)
         self.assertEqual(item["matched_cache"], 539)
         self.assertEqual(item["paired_gain"], 2)
+        self.assertEqual(item["repeated"]["pairs"], 15 * 90)
+        self.assertEqual(item["repeated"]["same"], 15 * 90 - 5)
+        self.assertEqual(item["repeated"]["both_cold"], 15 * 90 - 5)
+        self.assertEqual(item["repeated"]["same_cold"], 15 * 90 - 5)
         self.assertEqual(item["p"], 2 / 64)
         self.assertIn("539/540", cc.table(sections))
         data[-1]["runs"].reverse()
         with self.assertRaises(ValueError):
             cc.compare(data, "3" * 64)
+
+    def test_paired_code_and_cache_are_independent(self):
+        left, right = wave(4), wave(4)
+        left[1]["cached"] = right[1]["cached"] = 58
+        right[2]["cached"] = 58
+        for row in right[1:]:
+            row["text_sha256"] = cc.digest("changed")
+        self.assertEqual(
+            cc.agreements([(left, right)]),
+            dict(
+                pairs=4,
+                same=1,
+                matched_cache=3,
+                same_with_matched_cache=1,
+                both_cold=2,
+                same_cold=1,
+            ),
+        )
+        with self.assertRaises(ValueError):
+            cc.agreements([(right, list(reversed(left)))])
 
     def test_bad_overlap_receipt_or_cache(self):
         base = wave(2)

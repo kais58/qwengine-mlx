@@ -1,7 +1,7 @@
 """Check balanced code waves and compare latency, token rates and answer digests."""
 
 import argparse
-from itertools import pairwise
+from itertools import combinations, pairwise
 import json
 from pathlib import Path
 from statistics import median
@@ -132,6 +132,31 @@ def stats(waves):
     )
 
 
+def agreements(pairs):
+    """Compare only corresponding clients in the same size wave."""
+    total = same = matched = identical = cold = cold_same = 0
+    for left, right in pairs:
+        for a, b in zip(left, right, strict=True):
+            require(a["input_sha256"] == b["input_sha256"], "different client prompts")
+            equal = a["text_sha256"] == b["text_sha256"]
+            total += 1
+            same += equal
+            if a["cached"] == b["cached"]:
+                matched += 1
+                identical += equal
+                if a["cached"] == 0:
+                    cold += 1
+                    cold_same += equal
+    return dict(
+        pairs=total,
+        same=same,
+        matched_cache=matched,
+        same_with_matched_cache=identical,
+        both_cold=cold,
+        same_cold=cold_same,
+    )
+
+
 def compare(trials, engine, tokenizer=None, *, count=6):
     require(
         1 <= count <= 6 and valid_hash(engine) and engine != ORIGINAL, "wrong settings"
@@ -178,12 +203,14 @@ def compare(trials, engine, tokenizer=None, *, count=6):
                 p=sign_test(wins, losses),
                 rates=[b for _, b in pairs],
             )
-            same = matched = 0
-            for left, right in zip(flatten["original"], flatten[k], strict=True):
-                for a, b in zip(left, right, strict=True):
-                    same += a["text_sha256"] == b["text_sha256"]
-                    matched += a["cached"] == b["cached"]
-            item.update(same=same, matched_cache=matched)
+            item.update(agreements(zip(flatten["original"], flatten[k], strict=True)))
+            # Separate HTTP submissions can form different batches even on
+            # the same build. Use each pair of distinct launches once.
+            item["repeated"] = agreements(
+                (a, b)
+                for first, second in combinations(sets[k], 2)
+                for a, b in zip(first, second, strict=True)
+            )
             section[k] = item
         out[n] = section
     return out
