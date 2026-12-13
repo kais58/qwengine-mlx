@@ -1,0 +1,90 @@
+"""Cover progress tracking without launching any server or reading weights."""
+
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks" / "metal"))
+import progress as p  # noqa: E402
+
+
+class ProgressTests(unittest.TestCase):
+    def folder(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cfg = SimpleNamespace(
+            directory=root / "run",
+            original=root / "old",
+            candidate=root / "new",
+            checkpoint=root / "a",
+            draft=root / "b",
+        )
+        for folder in (cfg.checkpoint, cfg.draft):
+            folder.mkdir()
+            (folder / "model.safetensors").touch()
+        return cfg
+
+    def test_archive_and_resume(self):
+        cfg = self.folder()
+        engine = "4" * 64
+
+        def post(command, **kw):
+            trial = int(command[command.index("--trial") + 1])
+            runs = [
+                dict(profile=s, worker=p.cold.ORIGINAL if s == "original" else engine)
+                for s in ("original", "matching", "fast")
+            ]
+            Path(command[-1]).write_text(json.dumps(dict(trial=trial, runs=runs)))
+
+        with (
+            patch.object(p.subprocess, "run", side_effect=post) as launch,
+            patch.object(p, "fingerprint", return_value=p.cold.ORIGINAL),
+            patch.object(p, "evaluate", return_value={}),
+            patch.object(p.sys, "stderr"),
+        ):
+            p.run(cfg, engine, None)
+            self.assertEqual(launch.call_count, 24)
+            p.run(cfg, engine, None)
+            self.assertEqual(launch.call_count, 24)
+            for name in p.SUITES:
+                file = p.path(cfg.directory, name)
+                self.assertEqual(
+                    [x["trial"] for x in p.cold.load([file])], list(range(1, 7))
+                )
+            self.assertEqual(p.collect(cfg.directory)["engine"], engine)
+            p.path(cfg.directory, "answers").unlink()
+            (cfg.directory / "answers" / "trial-3.json").unlink()
+            p.run(cfg, engine, None)
+            self.assertEqual(launch.call_count, 25)
+            with self.assertRaisesRegex(ValueError, "different configuration"):
+                p.run(cfg, "5" * 64, None)
+            (cfg.draft / "config.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "different configuration"):
+                p.run(cfg, engine, None)
+
+    def test_report_direction_and_previous(self):
+        def rows(factor):
+            yield "Rate", "matching", True, 20, 10 * factor
+            yield "Time", "matching", False, 3, 6 / factor
+            yield "Pass", "batch", True, 0, 0
+
+        with patch.object(p, "metrics", side_effect=rows):
+            first = p.render(4)
+            self.assertEqual(first.count("2.000×"), 2)
+            self.assertIn("| Pass | batch | 0 | 0 | — |", first)
+            self.assertEqual(p.render(4, 1).count("4.000×"), 2)
+
+    def test_reject_wrong_engine_in_individual_file(self):
+        path = self.folder().draft / "trial.json"
+        path.write_text(
+            json.dumps(
+                {"trial": 1, "runs": [{"profile": "matching", "worker": "wrong"}] * 3}
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "mixed worker"):
+            p.check_trial(path, 1, "correct")

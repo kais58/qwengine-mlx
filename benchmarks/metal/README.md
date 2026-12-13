@@ -12,6 +12,39 @@ The workload matrix follows the [two-Spark report at 568aa0f](https://github.com
 
 The [initial Studio run](results/2026-12-08-m4-max/) used the server at `ce5961c`; the matching client is at `d2b1f67`. The [answer-recovery run](results/2026-12-08-answer-recovery/) repeats the empty-answer cases with the new thinking budget and mixed-load prefill defaults.
 
+## Track a new Mac Studio build
+
+The [progress command](progress.py) measures 2,844 requests across four comparisons. It starts a fresh loopback worker for each profile and runs all six orders of the profiles. The workers load different versions of the engine from disk. The test does not use a running service or change its configuration.
+
+| Check | Requests | What it records |
+| --- | ---: | --- |
+| [Cold starts on loaded workers](restart_suite.py) | 648 | The same 18 complete edits and 18 open completions per launch with prompt reuse disabled |
+| [Concurrent code](code_waves.py) | 1,620 | 1–32 clients, queueing, throughput, cache hits and output hashes |
+| [Short tasks](answer_suite.py) | 432 | Exact integer arrays, changes in correctness, and correct replies per minute on 72 tasks with reasoning off and high |
+| [Overlapping code and document requests](overlap_text.py) | 144 | Wait for first text, largest subsequent gap, retrieval accuracy and time for both requests to finish |
+
+Use an idle 64 GiB M4 Max with enough room to load the model. A full run can take several hours. Point `CHECKPOINT` at the pinned MLX target and `DRAFT` at the pinned DFlash2 folder. Run these commands from a full clone with `06a7e62` and the benchmark source files in the Git history.
+
+```sh
+original=$(mktemp -d)
+git archive 06a7e62 metal/qwengine_mlx | tar -x -C "$original"
+out=$(mktemp -d)
+.venv/bin/python benchmarks/metal/progress.py run "$out" \
+  --original "$original/metal" --checkpoint "$CHECKPOINT" --draft "$DRAFT"
+```
+
+Repeat the final command with the same paths to resume. The runner checks the original engine, the current worker, the measurement scripts and a local inventory of the target and draft files. Each completed order has a separate file. On completing six orders the runner verifies the entire comparison and assembles its compressed JSONL archive.
+
+For a saved run, use Python 3.11 or later in a checkout with the matching worker. The first command compares to the original measured at the same time. The second compares the new results to the same profiles in an earlier run with compatible drivers. The third returns the complete statistics, including the inputs to the summary ratios. The optional `--checkpoint` argument retokenizes the prompts with the benchmark environment.
+
+```sh
+python3 -IS benchmarks/metal/progress.py report "$out"
+python3 -IS benchmarks/metal/progress.py report "$out" --previous "$earlier"
+python3 -IS benchmarks/metal/progress.py report "$out" --json
+```
+
+A gain above one means a higher rate, more correct or matching answers, or less time. For the concurrency tests, each 32-slot worker uses ordinary batched decoding. The single-decoder matching worker queues simultaneous requests. The full cold comparison and the answer grading use a single active decoder with the original, matching and fast settings. All four comparisons verify input identity, counts and the worker revision.
+
 ## Run
 
 Start the Mac server with the profile you intend to measure, wait for readiness, and set `CHECKPOINT` to the local MLX checkpoint directory. Run the client on the server host to minimize network timing effects. All prompts are synthetic. The default endpoint is `http://127.0.0.1:8080/v1` and the model is `qwen4`. Override them with `--url` and `--model`. The client reads `OPENAI_API_KEY` when the endpoint requires it.
