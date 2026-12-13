@@ -315,5 +315,8 @@ def load_engine(model_dir=None, ple="mmap"):
             for layer in model.layers
         )
     ):
-        model.model = MetalStreams(model.model)
+        # Fused mixers require the M4 Max and BF16 affine Q4 weights.
+        model.model = MetalStreams(
+            model.model, submit_layers=ple == "gpu" and len(model.layers) == 40
+        )
     return model, tokenizer, config["text_config"]["max_position_embeddings"]

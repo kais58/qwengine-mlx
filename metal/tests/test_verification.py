@@ -847,25 +847,47 @@ class VerificationTests(unittest.TestCase):
             model.model.hyper_connection_mixer
         )
         fused = copy(model)
-        fused.model = MetalStreams(model.model)
+        fused.model = MetalStreams(model.model, submit_layers=True)
         a, b = model.make_cache(), fused.make_cache()
-        for n in (25, 1, 8, 3, 9):
+        fused.train()
+        with patch.object(mx, "async_eval", wraps=mx.async_eval) as queued:
+            mx.eval(fused(mx.array([[3]]), cache=fused.make_cache()))
+        queued.assert_not_called()
+        fused.eval()
+        for n, submit in (
+            (25, False),
+            (1, True),
+            (8, True),
+            (3, True),
+            (9, True),
+            (128, True),
+            (129, True),
+        ):
             ids = mx.random.randint(0, 210, (1, n))
             expected = model(ids, cache=a)
-            actual = fused(ids, cache=b)
+            fused.model.submit_layers = submit
+            with patch.object(mx, "async_eval", wraps=mx.async_eval) as queued:
+                actual = fused(ids, cache=b)
+            self.assertEqual(
+                queued.call_count, len(model.layers) if submit and n <= 128 else 0
+            )
             self.assertTrue(mx.array_equal(expected, actual).item())
             self.assertCacheClose(a, b)
         base_cache, batch_cache = model.make_cache(), fused.make_cache()
         for width in (13, 1, 1, 1):
             ids = mx.random.randint(0, 210, (5, width))
             expected = model(ids, cache=base_cache)
-            actual = fused(ids, cache=batch_cache)
+            with patch.object(mx, "async_eval", wraps=mx.async_eval) as queued:
+                actual = fused(ids, cache=batch_cache)
+            queued.assert_not_called()
             self.assertTrue(mx.array_equal(expected, actual).item())
             self.assertCacheClose(base_cache, batch_cache)
         seq = mx.array([[17, 19, 21, 23]])
         expected = model(seq[:, :2], cache=a)
         verify = Verifier(fused)
-        actual = verify(seq, b)
+        with patch.object(mx, "async_eval", wraps=mx.async_eval) as queued:
+            actual = verify(seq, b)
+        self.assertEqual(queued.call_count, len(model.layers))
         verify.commit(2)
         self.assertTrue(mx.array_equal(expected, actual[:, :2]).item())
         self.assertCacheClose(a, b)
