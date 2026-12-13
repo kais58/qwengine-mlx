@@ -1,0 +1,214 @@
+"""Reconstruct the wide lookup, multi-part edit and cached continuation results."""
+
+import argparse
+from pathlib import Path
+from statistics import median
+from types import SimpleNamespace
+
+from verify import HERE, greedy, prefill, read, summarize
+
+from check_blocks import WIDE, WIDTHS
+from compare_speed import (
+    check_edits,
+    count,
+    decode,
+    group,
+    metrics,
+    read as streams,
+    report,
+)
+from edit_variants import cases, rename_pairs
+import long_edits
+from suite import Run
+from summarize import cached, ttft
+
+ORIGINAL = HERE.parent / "2026-12-12-studio"
+REPO = HERE.parents[3]
+
+
+def blocks():
+    prefill("lookup-prefill", "lookup-small")
+    rows = read("lookup-blocks")
+    checks, times = rows[: len(WIDE)], rows[len(WIDE) :]
+    for (offset, width, keep), r in zip(WIDE, checks, strict=True):
+        assert r == dict(
+            offset=offset,
+            width=width,
+            keep=keep,
+            logits=248320 * keep,
+            different=0,
+            identical_state_arrays=102,
+        )
+    print(
+        sum(r["logits"] for r in checks),
+        "logits",
+        sum(r["identical_state_arrays"] for r in checks),
+        "arrays",
+    )
+    for width, r in zip(WIDTHS, times, strict=True):
+        assert (r["offset"], r["width"], r["positions"]) == (3411, width, 384)
+        assert r["identical_state_arrays"] == 102
+        assert len(r["ns"]) == 3 and all(type(t) is int and t > 0 for t in r["ns"])
+        assert r["rows_s"] == 384e9 / median(r["ns"])
+        print(width, round(r["rows_s"], 2), "supplied rows/s")
+
+
+def generation():
+    baseline, measured = read("multilingual-ordinary"), read("lookup-prompts")
+    for trial in (1, 2):
+        a, b = [
+            [r for r in rows if r["trial"] == trial] for rows in (baseline, measured)
+        ]
+        greedy.validate(a, trial, speculative=False)
+        greedy.validate(b, trial, speculative=True)
+        greedy.compare(a, b, trial)
+    print("multilingual", summarize(baseline, measured))
+
+
+def earlier(tag, checkpoint):
+    before = streams(
+        [ORIGINAL / "edits-before.jsonl.gz", ORIGINAL / "before.jsonl.gz"],
+        require_checked=True,
+    )
+    candidate = streams([HERE / f"lookup-{tag}.jsonl.gz"], require_checked=True)
+    groups = {"revision", "source", "generated"}
+    if tag == "override":
+        groups.add("open")
+    paired = {k: r for k, r in before.items() if group(k) in groups}
+    assert len(paired) == (48 if tag == "override" else 30)
+    if checkpoint:
+        check_edits(paired, checkpoint)
+        check_edits(candidate, checkpoint)
+    result = report(paired, candidate)
+    assert not result["changed"]
+    for label in ("cold_edits", "source", "generated", "revision_followup", "open"):
+        if label in result["groups"]:
+            r = result["groups"][label]
+            print(
+                tag,
+                label,
+                r["identical"],
+                "identical",
+                r["after"],
+                "decode",
+                round(r["decode_speedup"], 2),
+                "wall",
+                round(r["request_speedup"], 2),
+                "minimum",
+                round(r["worst_decode_speedup"], 2),
+                "10x",
+                r["decode_at_least_10x"],
+            )
+
+
+def validate_stream(row):
+    assert row["status"] == 200 and row["stream_checked"] and not row.get("error")
+    assert not row.get("temperature", 0) and row["effort"] == "off"
+    times = [row["start"], *row["events"], row["end"]]
+    assert len(times) >= 4 and times == sorted(times)
+    assert 0 <= times[0] <= times[1] < times[-1] < float("inf")
+    usage = row["usage"]
+    assert 0 <= cached(row) < usage["prompt_tokens"]
+    assert usage["total_tokens"] == usage["prompt_tokens"] + count(row)
+    assert 1 < count(row) <= row["limit"] and row["reasoning_chars"] == 0
+    assert row["finish"] in ("length", "stop")
+
+
+def edits(checkpoint):
+    tasks = {
+        k: (m, 4096, exp) for fn in (cases, rename_pairs) for k, m, exp in fn(REPO)
+    }
+    for key, m, limit, exp in long_edits.sources(REPO):
+        tasks[key] = (m, limit, exp)
+    for n in long_edits.LENGTHS:
+        for phase in ("cold", "warm"):
+            tasks[f"longedits/{n}/{phase}"] = (None, 4352, long_edits.ledger_edit(n)[1])
+    assert len(tasks) == 20
+    tokenizer = None
+    if checkpoint:
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
+
+        def render(messages, **kwargs):
+            return tokenizer.apply_chat_template(messages, return_dict=False, **kwargs)
+
+        client = Run.__new__(Run)
+        client.tokenizer = SimpleNamespace(apply_chat_template=render)
+        for key, m, limit, exp in long_edits.ledgers(client):
+            assert tasks[key] == (None, limit, exp)
+            tasks[key] = (m, limit, exp)
+    previous = {}
+    for tag in ("before", "matching", "override"):
+        rows = read("lookup-" + tag)
+        assert len(rows) == {"before": 12, "matching": 50, "override": 68}[tag]
+        if tag == "before":
+            rows = read("changes-before") + rows
+        measured = {r["case"]: r for r in rows if r["case"] in tasks}
+        assert set(tasks) == set(measured)
+        for key, (messages, limit, expected) in tasks.items():
+            row = measured[key]
+            validate_stream(row)
+            assert row["limit"] == limit
+            assert row["expected_sha256"] == greedy.digest(expected)
+            assert row["actual_sha256"] == greedy.digest(row["text"].strip())
+            assert row["correct"] is (row["text"] == expected)
+            if key.startswith(("longedits/", "bigfiles/")):
+                assert row["correct"] and row["finish"] == "stop"
+            u = row["usage"]
+            assert cached(row) == (
+                u["prompt_tokens"] - 1 if key.endswith("/warm") else 0
+            )
+            if tokenizer:
+                prompt = render(
+                    messages,
+                    add_generation_prompt=True,
+                    enable_thinking=None,
+                    reasoning_effort="off",
+                )
+                assert len(prompt) == u["prompt_tokens"], key
+                tokens = tokenizer.encode(row["text"], add_special_tokens=False)
+                assert len(tokens) + (row["finish"] == "stop") == count(row), key
+            if tag == "before":
+                previous[key] = row
+            else:
+                ref = previous[key]
+                assert (u, row["text"], row["finish"]) == (
+                    ref["usage"],
+                    ref["text"],
+                    ref["finish"],
+                ), key
+        for label in ("changes", "renames", "bigfiles", "longedits"):
+            subset = [r for key, r in measured.items() if key.startswith(label + "/")]
+            print(
+                tag,
+                label,
+                len(subset),
+                "same",
+                sum(r["correct"] for r in subset),
+                "correct",
+                metrics(subset),
+            )
+            for r in subset:
+                k = r["case"]
+                print(
+                    k,
+                    round(decode(r), 2),
+                    round(ttft(r), 3),
+                    round(r["end"] - r["start"], 3),
+                    round(decode(r) / decode(previous[k]), 2),
+                    r["correct"],
+                )
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Use Python without -O")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-edits", type=Path, metavar="CHECKPOINT")
+    args = parser.parse_args()
+    blocks()
+    generation()
+    for mode in ("matching", "override"):
+        earlier(mode, args.check_edits)
+    edits(args.check_edits)

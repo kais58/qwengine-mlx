@@ -1,5 +1,9 @@
 # Mac Studio checks on 13 December 2026
 
+The [larger matching blocks](LOOKUP.md) reached 494 tokens/s in matching mode and 1,294 with the fast override on the same 18 cold edits. That report also covers two 16,800-token source files, prompts through 123,948 tokens and six more paired renames.
+
+## Earlier worker build
+
 **One worker can serve both modes.** The 18 file rewrites that opted into fast checking ran at **1,217.74 tokens/s**. All 18 following requests omitted the override and reproduced the original code, prose and JSON responses, including their reasoning digests. A second, harder suite found two instruction-following mistakes shared by all builds.
 
 The [previous study](../2026-12-12-studio/) explains the M4 Max, checkpoint, baseline and timing method. This follow-up uses the same Studio, 4-bit target, 8-bit draft and HTTP settings. The [candidate](https://github.com/kais58/qwengine-mlx/commit/8b4edac33dad017af6d5b1b209000edc347dde2f) includes half-precision storage for the unpacked integers 0 through 15 in short Q4 products, plus shared expert projections for larger blocks. The service check at [f10798b](../2026-12-12-studio/EXPERIMENTS.md#check-through-the-usual-service) used the same engine code.

@@ -31,8 +31,8 @@ def read(name):
         return [json.loads(line) for line in f]
 
 
-def prefill():
-    rows = read("prefill")
+def prefill(name="prefill", block_name="blocks"):
+    rows = read(name)
     checked, timed = rows[: len(WIDTHS)], rows[len(WIDTHS) :]
     for size, observed in zip(WIDTHS, checked, strict=True):
         assert observed == dict(
@@ -66,7 +66,7 @@ def prefill():
             *(round(r, 2) for r in rates.values()),
             "rows/s",
         )
-    states = read("blocks")
+    states = read(block_name)
     controls = [w for _, w in CASES] + [1, 4, 2, 3, 5, 7]
     for (offset, width), keep, result in zip(CASES * 2, controls, states, strict=True):
         assert result == dict(
