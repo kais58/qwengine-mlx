@@ -12,6 +12,17 @@ from suite import PROMPTS, Run, msg
 SOURCE = "7fb00d9eee1000b95dbb3e7180fc0b872f63360d"
 
 
+# The first group already used the singleton shortcut. The other four
+# exercise mixed filtering and the unique-maximum case with temperature > 0.
+FILTERS = {
+    "nucleus": (0.95, 0, 0.0),
+    "nucleus-k": (0.95, 20, 0.0),
+    "combined": (0.95, 20, 0.05),
+    "minimum-k": (1.0, 20, 0.05),
+    "one": (1.0, 1, 0.0),
+}
+
+
 def source_cases(repo, extra=False):
     standard = [
         (
@@ -241,6 +252,30 @@ class Edits(Run):
                 )
         self.expected = None
 
+    def filtered_copies(self):
+        """Compare filters with the same four files. Disable the server cache."""
+        self.chat("warmup", msg("List integers one through twenty."), 24)
+        for i, (detail, seed) in enumerate(
+            (("rename", 126), ("update", 126), ("rename", 127), ("update", 127))
+        ):
+            messages, self.expected = edit_case(128, seed, detail)
+            order = list(FILTERS)
+            if i % 2:
+                order.reverse()
+            for name in order:
+                top_p, top_k, min_p = FILTERS[name]
+                self.chat(
+                    f"filters/{name}/{detail}/{seed}",
+                    messages,
+                    limit=4352,
+                    temperature=0.7,
+                    top_p=top_p,
+                    top_k=top_k,
+                    min_p=min_p,
+                    match_greedy=False,
+                )
+        self.expected = None
+
     def sampling(self):
         """Smoke-test target sampling. The same settings can yield different text."""
         self.expected = None
@@ -294,6 +329,9 @@ if __name__ == "__main__":
         "--sampled-copies", action="store_true", help="run four cold top-p file edits"
     )
     group.add_argument(
+        "--filtered-copies", action="store_true", help="compare five sampling filters"
+    )
+    group.add_argument(
         "--revisions", type=Path, help="Git clone for alternative edits to shared files"
     )
     group.add_argument(
@@ -307,6 +345,8 @@ if __name__ == "__main__":
         run.sampling()
     elif args.sampled_copies:
         run.sampled_copies()
+    elif args.filtered_copies:
+        run.filtered_copies()
     elif args.revisions:
         run.revisions(args.revisions)
     elif args.source:

@@ -84,6 +84,9 @@ class Run:
         if temperature:
             row["temperature"] = temperature
             row["top_p"] = options.get("top_p", 1.0)
+            for key in ("top_k", "min_p", "match_greedy"):
+                if key in options:
+                    row[key] = options[key]
         times, content, reasoning = [], [], []
         try:
             with urllib.request.urlopen(req, timeout=1200) as resp:
