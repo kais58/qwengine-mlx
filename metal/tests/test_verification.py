@@ -319,6 +319,36 @@ class LookupTests(unittest.TestCase):
             guessed = lookup._copy(offset, offset + len(source), 768)
             self.assertEqual(tokenizer.decode(guessed), source.replace("old_", "new_"))
 
+    def test_early_file_probe_still_requires_verification(self):
+        tok = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        data = "Example\n" + "body\n" * 100
+        for intro, body, tail in (
+            ("<input>\n", data, "</input>"),
+            ("<test-1>\r\n", data, "</test-1>"),
+            ("", "```python\n" + data, "```"),
+        ):
+            p = tok.encode("Task\n" + intro + body + tail)
+            expected = tok.encode(body)
+            first = expected[0]
+            lookup = Lookup(p, 768, tok)
+            self.assertEqual(lookup.propose(p + [ord("b")], 1024), [])
+            probe = lookup.propose(p + [first], 1024)
+            self.assertEqual(probe, expected[1:64])
+            lookup.observe(probe, [0])
+            self.assertIsNone(lookup.continuation)
+            self.assertIsNone(lookup.anchor)
+            lookup = Lookup(p, 768, tok)
+            self.assertEqual(lookup.propose(p + [first], 7), expected[1:7])
+            for missing in (p[: -len(tail)], [0] * 256 + p):
+                self.assertEqual(
+                    Lookup(missing, 768, tok).propose(missing + [first], 1024), []
+                )
+            self.assertEqual(Lookup(p, 32, tok).propose(p + [first], 1024), [])
+            self.assertEqual(Lookup(p, 768).propose(p + [first], 1024), [])
+
     def test_tagged_file_needs_a_complete_unambiguous_boundary(self):
         for text in (
             "<file>\na\n</text>",

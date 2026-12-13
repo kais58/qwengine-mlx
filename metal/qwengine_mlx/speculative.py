@@ -19,6 +19,9 @@ def _word(c):
     return c.isalnum() or c == "_"
 
 
+_OPEN_TAG = re.compile(r"(?m)^<([A-Za-z_][\w.:-]{0,63})>\r?\n")
+
+
 def _source_parts(text):
     """Recognize a single fenced or line-delimited source in an instruction."""
     parts = text.split("```", 3)
@@ -29,7 +32,7 @@ def _source_parts(text):
     # Plain-text file tasks can use XML-style markers (upstream 1ae2a23).
     # Find a single opener, then a literal closer. Avoid backtracking over
     # the entire file when an input contains many tag-like lines.
-    opening = re.search(r"(?m)^<([A-Za-z_][\w.:-]{0,63})>\r?\n", text)
+    opening = _OPEN_TAG.search(text)
     if not opening:
         return None
     source, end, after = text[opening.end() :].partition(f"</{opening[1]}>")
@@ -258,6 +261,37 @@ class Lookup:
             positions = whole
         return tuple(i + high + 12 for i in positions)
 
+    def _file_probe(self, first):
+        """A delimited file can supply a short probe after one real token."""
+        if (
+            self.width < 64
+            or len(self.prompt) < 128
+            or self.tokenizer is None
+            or first not in self.prompt[:256]
+        ):
+            return None
+        # Keep this check bounded even when the prompt is a long archive.
+        head = self.tokenizer.decode(self.prompt[:256])
+        fence = re.search(r"(?m)^```", head)
+        if fence:
+            before = head[: fence.start()]
+            close = "\n```"
+        else:
+            tag = _OPEN_TAG.search(head)
+            if not tag:
+                return None
+            before = head[: tag.end()]
+            close = f"\n</{tag[1]}>"
+        if close not in self.tokenizer.decode(self.prompt[-256:]):
+            return None
+        # Require a token boundary. A tokenizer can merge the preceding
+        # newline with the start of the source or normalize a delimiter.
+        ids = self.tokenizer.encode(before, add_special_tokens=False)
+        pos = len(ids)
+        if pos < 256 and self.prompt[: pos + 1] == [*ids, first]:
+            return pos + 1
+        return None
+
     def _match(self, tokens, wanted):
         key = tuple(tokens[-6:])
         pos = self.index.get(key)
@@ -282,7 +316,10 @@ class Lookup:
                 advance = len(tokens) - length
                 if advance < 48:
                     wanted = previous + advance
-            pos = self._match(tokens, wanted)
+            if len(tokens) == len(self.prompt) + 1:
+                pos = self._file_probe(tokens[-1])
+            if pos is None:
+                pos = self._match(tokens, wanted)
             if pos is None:
                 return []
             if wanted is not None:
