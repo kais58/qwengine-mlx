@@ -91,6 +91,44 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(result["new_text"]["fast"]["same_answer"], 108)
         self.assertEqual(result["new_text"]["fast"]["same_reasoning"], 107)
 
+    def test_rounding_and_fastest_original_against_slowest_candidate(self):
+        # The saved medians gain exactly 10x, but not after allowing for rounding.
+        stats = check.compare(self.data, self.cases)["file"]["fast"]["across_orders"]
+        self.assertEqual(stats["comparisons"], 648)
+        self.assertEqual(stats["tasks_above_10"], 0)
+        self.assertLess(stats["minimum_gain"], 10)
+        # Leave ample margin on every paired run. The fastest control and
+        # slowest candidate for one task occur in different launches.
+        for trial in self.data:
+            for run in trial["runs"]:
+                if run["profile"] == "fast":
+                    for r in run["rows"]:
+                        r["us"][-1] = r["us"][1] + 7000000
+
+        def adjust(trial, profile, i, us):
+            run = next(
+                r for r in self.data[trial - 1]["runs"] if r["profile"] == profile
+            )
+            r = run["rows"][i]
+            r["us"][-1] = r["us"][1] + us
+            return r
+
+        adjust(1, "original", 8, 80000001)
+        adjust(4, "fast", 8, 9999999)
+        bad = adjust(5, "fast", 6, 7000000)
+        bad["answer_sha256"] = digest("changed")
+        result = check.compare(self.data, self.cases)["file"]["fast"]
+        self.assertEqual(result["above_10"], 108)
+        cross = result["across_orders"]
+        self.assertEqual(cross["minimum_fraction"], "8")
+        self.assertEqual(
+            (cross["case"], cross["original_trial"], cross["candidate_trial"]),
+            ("8", 1, 4),
+        )
+        self.assertEqual(cross["tasks_above_10"], 17)
+        self.assertEqual(cross["identical_tasks_above_10"], 16)
+        self.assertEqual(cross["correct_tasks_above_10"], 16)
+
     def test_rejects_missing_or_mismatched_runs(self):
         with self.assertRaises(ValueError):
             check.compare(self.data[1:], self.cases)

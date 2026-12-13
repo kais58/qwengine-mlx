@@ -1,6 +1,7 @@
 """Verify and summarize six balanced cold restarts using only the stream records."""
 
 import argparse
+from fractions import Fraction
 import gzip
 from itertools import pairwise
 import json
@@ -108,6 +109,60 @@ def rates(rows):
     return speeds, wall
 
 
+def across_orders(rows, baseline, targets):
+    """Cross every measured restart with every original restart for each task."""
+    launches, extra = divmod(len(rows), 18)
+    require(
+        1 <= launches <= len(ORDERS)
+        and not extra
+        and len(rows) == len(baseline) == len(targets),
+        "incomplete launch",
+    )
+
+    # The client rounds each event to the nearest microsecond. Shorten every
+    # original interval by 1 us and lengthen each candidate interval by 1 us.
+    # Work in us/token so an original interval of 1 us gives a zero bound.
+    def duration(r, adjustment):
+        return Fraction(r["us"][-1] - r["us"][1] + adjustment, r["tokens"] - 1)
+
+    worst = []
+    identical = correct = 0
+    for i in range(18):
+        before, after = baseline[i::18], rows[i::18]
+        require(
+            all(r["case"] == before[0]["case"] for r in before + after),
+            "unpaired positions",
+        )
+
+        fastest, a = min((duration(r, -1), n) for n, r in enumerate(before, 1))
+        slowest, b = max((duration(r, 1), n) for n, r in enumerate(after, 1))
+        gain = fastest / slowest
+        worst.append((gain, before[0]["case"], a, b))
+        if gain >= 10 and len({signature(r) for r in before + after}) == 1:
+            identical += 1
+            if (
+                targets[i]
+                and before[0]["answer_sha256"] == targets[i]
+                and before[0]["finish"] == "stop"
+                and before[0]["reasoning_chars"] == 0
+            ):
+                correct += 1
+    gain, case, original, candidate = min(worst)
+    summary = dict(
+        comparisons=18 * launches**2,
+        minimum_gain=float(gain),
+        minimum_fraction=str(gain),
+        case=case,
+        original_trial=original,
+        candidate_trial=candidate,
+        tasks_above_10=sum(g >= 10 for g, *_ in worst),
+        identical_tasks_above_10=identical,
+    )
+    if all(targets):
+        summary["correct_tasks_above_10"] = correct
+    return summary
+
+
 def summarize(rows, baseline, targets):
     speeds, wall = rates(rows)
     old, old_wall = rates(baseline)
@@ -119,6 +174,7 @@ def summarize(rows, baseline, targets):
     same = [signature(a) == signature(b) for a, b in zip(rows, baseline, strict=True)]
     result = dict(
         count=len(rows),
+        across_orders=across_orders(rows, baseline, targets),
         same=sum(same),
         same_answer=sum(
             r["answer_sha256"] == b["answer_sha256"]

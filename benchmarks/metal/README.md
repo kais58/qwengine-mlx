@@ -164,6 +164,8 @@ done
 .venv/bin/python "$b/compare_restarts.py" "$out"/order-*.jsonl --candidate metal --tokenizer "$CHECKPOINT"
 ```
 
+The comparison reports all 108 paired requests per workload and profile. It also checks the least favorable combination for each of the 18 tasks. This pairs the **slowest new run** with the **fastest original run** of that same task across all six launches. It gives the original a one-microsecond shorter interval and the candidate a one-microsecond longer interval to cover the client’s timestamp rounding. The minimum uses exact fractions. This covers 648 possible pairings of the measurements, with no assumption that they are independent samples. A file qualifies for the strict 10× count only if every pairing reaches 10× and both builds always returned the expected bytes, finish reason and counts.
+
 [Measure initial work](first_event.py) in a separate set of six matching runs. The client creates a marker after reading the first nonempty answer or reasoning event. The worker checks for that marker before each step. A step that has already started can finish for free in the calculation, including any uninterrupted chain of single-token lookahead. This deliberately overestimates the amount of free work. The two processes do not need synchronized clocks.
 
 ```bash
