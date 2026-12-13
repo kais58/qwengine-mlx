@@ -103,10 +103,11 @@ WIDE = (
     (16416, 32, 9),
 )
 WIDTHS = (8, 16, 24, 32, 64, 96, 128)
+DRAFT_WIDTHS = tuple(range(2, 9))
 
 
-def measure_lookups(model, tokenizer):
-    """Score the same 384 supplied positions starting at one saved state."""
+def measure_lookups(model, tokenizer, *, draft=False):
+    """Score the same supplied positions starting at one saved state."""
     from random import Random
     from statistics import median
     from time import perf_counter_ns
@@ -116,7 +117,10 @@ def measure_lookups(model, tokenizer):
     from edit_suite import edit_case
     from qwengine_mlx.verify import Verifier
 
-    offset, length = 3411, 384
+    offset = 3411
+    # Use a multiple of all widths to avoid timing a partial last block.
+    length = 840 if draft else 384
+    widths = DRAFT_WIDTHS if draft else WIDTHS
     _, example = edit_case(192, 93, "update")
     sequence = tokenizer.encode(example, add_special_tokens=False)
     assert len(sequence) >= offset
@@ -153,7 +157,7 @@ def measure_lookups(model, tokenizer):
 
     reference, state, _ = run(8)
     mx.eval(reference, [c.state for c in state])
-    order = list(WIDTHS)
+    order = list(widths)
     samples = {w: [] for w in order}
     counts = {}
     rng = Random(653)
@@ -196,6 +200,11 @@ def main():
         action="store_true",
         help="Also time supplied file rows in matching mode",
     )
+    parser.add_argument(
+        "--draft-time",
+        action="store_true",
+        help="Also time target verification at each neural draft width, from 2 to 8",
+    )
     args = parser.parse_args()
     mx.set_cache_limit(1024**3)
     mx.random.seed(526)
@@ -212,9 +221,10 @@ def main():
         )
     for offset, width, keep in checks:
         print(json.dumps(compare(model, offset, width, keep)), flush=True)
-    if args.time:
-        for row in measure_lookups(model, tokenizer):
-            print(json.dumps(row), flush=True)
+    for enabled, draft in ((args.time, False), (args.draft_time, True)):
+        if enabled:
+            for row in measure_lookups(model, tokenizer, draft=draft):
+                print(json.dumps(row), flush=True)
 
 
 if __name__ == "__main__":

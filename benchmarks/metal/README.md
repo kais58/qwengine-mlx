@@ -94,9 +94,10 @@ With the HTTP worker stopped, run the following against the pinned model.
 
 ```bash
 .venv/bin/python benchmarks/metal/check_blocks.py "$CHECKPOINT" --wide --time
+.venv/bin/python benchmarks/metal/check_blocks.py "$CHECKPOINT" --draft-time
 ```
 
-The first checks score each token individually and in blocks of 9 to 128 on the same prefilled state. After a full or partial commit they compare every retained logit and each active cache array. The timing trial reuses the same 3,411-token prefix and supplies 384 more tokens in blocks of different widths. It checks all greedy choices and final states before reporting the median of three timed trials at each width. These are verification rows per second, with perfect candidate input supplied for free. See the HTTP tests for actual generation.
+The first command checks matching lookups of 9 to 128 positions against single-token execution. The second checks shorter blocks and times each draft width from two through eight with 840 supplied tokens, a multiple of every tested width. Both compare every retained logit and each active cache array after a full or partial commit. The wide timing trial reuses the same 3,411-token prefix and supplies 384 more tokens in blocks of different widths. It checks all greedy choices and final states before reporting the median of three timed trials at each width. These are verification rows per second, with perfect candidate input supplied for free. See the HTTP tests for actual generation.
 
 For two independent changes to each of three shared files, use an empty prompt cache for each mode.
 
