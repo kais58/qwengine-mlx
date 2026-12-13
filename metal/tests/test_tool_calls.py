@@ -166,6 +166,40 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(frame("id", "1"), visible)
             self.assertTrue(visible.endswith(frame("id", "2")))
 
+    def test_truncated_function_before_complete_call_is_one_literal(self):
+        # Upstream fe14c83. The second opener arrives before the first
+        # function has closed. Do not dispatch the complete suffix.
+        t = Tokenizer()
+        stream = TextStateMachine(
+            {
+                "normal": [(t.tool_call_start, "tool")],
+                "tool": [(t.tool_call_end, None)],
+            }
+        )
+        start, end = t.tool_call_start, t.tool_call_end
+        valid = start + frame("id", "2") + end
+        tools = schema("id", {"type": "integer"})
+        parser = ToolCallParser(tool_tokenizer(t), tools=tools)
+        _, calls = parser.parse(stream.reader().finish(valid))
+        self.assertEqual([call.arguments for call in calls], [{"id": 2}])
+        first = start + frame("id", "1")[:-1]
+        for boundary in ("", end, end + "\n"):
+            text = first + boundary + valid
+            # Also split across the malformed end and the next opener.
+            for split in range(
+                len(first) - len("</function"), len(first + boundary + start) + 1
+            ):
+                with self.subTest(boundary=boundary, split=split):
+                    reader = stream.reader()
+                    delta = reader.feed(text[:split]) + reader.finish(text[split:])
+                    self.assertEqual(len(delta.tool_calls), 1 if not boundary else 2)
+                    with self.assertRaises(ValueError):
+                        parse_group((end + "\n" + start).join(delta.tool_calls), tools)
+        # Observe the actual MLX-LM fallback for the adjacent markers.
+        with self.assertLogs("mlx_lm.server_v2.chat.tool_call", level="WARNING"):
+            result = parser.parse(stream.reader().finish(first + valid))
+        self.assertEqual(result, (first + valid, []))
+
     async def test_preserve_complete_calls_and_intervening_text(self):
         # satellitedown/qwengine#22. MLX-LM sends these as independent
         # events, so the client can keep both the text and the calls.
