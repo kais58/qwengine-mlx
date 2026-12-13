@@ -40,13 +40,33 @@ The [54 pairs](shared-consecutive.jsonl.gz) agreed on all decisions and 102 acti
 
 Each width uses one unmeasured warm-up followed by six randomized, alternating pairs. The timing columns give medians of each implementation. The gain column takes the median of the six separate-to-combined ratios and subtracts one. The gain can differ from a ratio of the medians.
 
+## Shared input projections during matching
+
+[Upstream 39d539c](https://github.com/totally-tim/qwengine-dual-sparks/commit/39d539c030f31b410e89ff6790f9814723345799) changed the shape of two FP8 projections. Our [experiment](../../check_shared_gate.py) uses the same Q4 kernel as the routed experts to compute the shared gate, activation and up projection together. This affects the input of the shared expert in the matching verifier. The earlier experiment on this page affected its output in larger blocks.
+
+For each width from 2 to 128, the two methods produced identical BF16 bits on three synthetic inputs. That covers **12,679,680** elements. A second test checks the actual weights from all 40 layers and times those projections together. A third runs the entire target on another 128 supplied tokens after a 3,411-token prefix. Each implementation matched single-token execution on **1,334,968,320** logits over 42 measured trials and 102 active cache arrays in each trial.
+
+| Width | 40 layers, separate → joint ms | Full model, separate → joint ms | Full model, median paired gain | Full model wins / 6 |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 0.652 → 0.500 | 982.05 → 967.02 | 1.53% | 4 |
+| 4 | 0.686 → 0.555 | 608.82 → 592.97 | 3.38% | 4 |
+| 8 | 0.831 → 0.675 | 397.47 → 398.84 | 1.42% | 4 |
+| 16 | 1.217 → 0.887 | 286.63 → 280.63 | 2.24% | 5 |
+| 32 | 1.746 → 1.368 | 236.95 → 231.93 | 2.03% | 6 |
+| 64 | 2.713 → 2.280 | 213.97 → 212.78 | 0.63% | 4 |
+| 128 | 4.561 → 4.047 | 192.68 → 194.05 | −0.25% | 2 |
+
+The [42 measured pairs](shared-gate.jsonl.gz) gave the joint projection a 24.68% median throughput gain in isolation and 1.53% over the full model. It won every isolated pair and 29 full-model pairs. At width 8 the median paired gain is positive even though the separate medians favor the original kernel. The table keeps the paired and unpaired statistics distinct.
+
 ## Repeat the checks
 
-Check the saved data with [standard Python](verify_shared.py). To make new measurements, use the [Studio environment](../2026-12-12-studio/) with the specified worker revision. The full verification test needs the M4 Max decode settings without external buffer overrides.
+Check the [output](verify_shared.py) and [input](verify_gate.py) data with standard Python. To make new measurements, use the [Studio environment](../2026-12-12-studio/) with the specified worker revision. The full verification test needs the M4 Max decode settings without external buffer overrides.
 
 ```bash
 b=benchmarks/metal
 python3 -IS "$b/results/2026-12-13-studio/verify_shared.py"
+python3 -IS "$b/results/2026-12-13-studio/verify_gate.py"
+.venv/bin/python "$b/check_shared_gate.py" --model "$CHECKPOINT"
 .venv/bin/python "$b/check_shared.py" "$CHECKPOINT" --synthetic
 .venv/bin/python "$b/check_shared_decode.py" "$CHECKPOINT"
 ```
