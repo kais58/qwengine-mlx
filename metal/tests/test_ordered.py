@@ -36,6 +36,29 @@ class OrderedTests(unittest.TestCase):
                 mx.random.normal((1, MATCH_LOOKUP_LIMIT + 1, k)).astype(mx.bfloat16),
             )
 
+    def test_cancellation_distinguishes_four_term_groups(self):
+        # A sequential matrix product gives 1 for both rows. Single-token
+        # affine Q4 sums each group of four before combining the groups.
+        high = 2.0**34
+        rows = mx.array(
+            [[high, 0, 0, 0, -high, 1], [high, -high, 0, 0, 1, 0]],
+            mx.bfloat16,
+        )
+        n = MATCH_LOOKUP_LIMIT + 1
+        for k in (256, 2048):
+            layer = nn.QuantizedLinear(k, 64, bias=False, group_size=64, bits=4)
+            layer.weight = mx.full(layer.weight.shape, 0x11111111, mx.uint32)
+            x = mx.pad(rows, [(0, 0), (0, k - rows.shape[1])])
+            x = mx.tile(x, ((n + 1) // 2, 1))[None, :n]
+            # Isolate the dot product and the affine offset in turn.
+            for scale in (0, 1):
+                with self.subTest(columns=k, scale=scale):
+                    layer.scales = mx.full(layer.scales.shape, scale, mx.bfloat16)
+                    layer.biases = mx.full(layer.biases.shape, 1 - scale, mx.bfloat16)
+                    self.assertEqual(layer(x[:, :1])[0, 0, 0].item(), 0.0)
+                    self.assertEqual(layer(x[:, 1:2])[0, 0, 0].item(), 1.0)
+                    self.check_widths(layer, x)
+
     def test_high_dynamic_range_partial_tile(self):
         # Small differences in the intermediate sums are easier to expose
         # when terms in the same group have widely varying exponents.
