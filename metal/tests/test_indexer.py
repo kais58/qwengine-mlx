@@ -1,8 +1,9 @@
-from copy import deepcopy
+from copy import copy, deepcopy
 from types import SimpleNamespace
 import unittest
 
 import mlx.core as mx
+from mlx import nn
 from mlx_lm.models.cache import BatchKVCache, KVCache
 from mlx_lm.models.qwen4_exp.layers import QSAIndexer
 
@@ -159,6 +160,43 @@ class IndexerTests(unittest.TestCase):
         layer.set_dtype(mx.bfloat16)
         layer.eval()
         return layer
+
+    def test_dense_projection_keeps_exact_keys_for_the_sparse_transition(self):
+        mx.random.seed(1103)
+        base = self.layer()
+        base.index_qk_proj = nn.QuantizedLinear(
+            2048, 640, group_size=64, bits=4, bias=False
+        )
+        base.set_dtype(mx.bfloat16)
+        base.eval()
+        index = MetalIndexer(base)
+        full = copy(index)
+        full.key_proj = None
+        self.assertEqual(index.key_proj.weight.shape, (128, 256))
+        self.assertEqual(base.index_qk_proj.weight.shape, (640, 256))
+        self.assertIsNone(MetalIndexer(self.layer()).key_proj)
+        for exact in (False, True):
+            left, right = (ordered(full), ordered(index)) if exact else (full, index)
+            for cached in (KVCache(), BatchKVCache([3])):
+                prefix = mx.random.normal((1, 1, 1830, 128)).astype(mx.bfloat16)
+                cached.update_and_fetch(prefix, prefix)
+                other = deepcopy(cached)
+                for width in (16, 1, 3, 6, 64, 128, 1):
+                    x = mx.random.normal((1, width, 2048)).astype(mx.bfloat16)
+                    a, b = left(x, cached), right(x, other)
+                    if a is None:
+                        self.assertIsNone(b)
+                    else:
+                        for selected, observed in zip(a, b, strict=True):
+                            self.assertTrue(mx.array_equal(selected, observed).item())
+                    for expected, found in zip(cached.state, other.state, strict=True):
+                        self.assertTrue(
+                            mx.array_equal(expected, found).item()
+                            if isinstance(expected, mx.array)
+                            else expected == found
+                        )
+                self.assertIsNotNone(a)
+                self.assertIsNotNone(b)
 
     def test_indices_mask_and_cache_match_mlx(self):
         mx.random.seed(21)

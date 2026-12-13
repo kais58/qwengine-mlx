@@ -1,5 +1,7 @@
 """Score Qwen4 sparse-attention blocks directly in each sequence's cache."""
 
+from copy import copy
+
 import mlx.core as mx
 from mlx import nn
 from mlx_lm.models.cache import BatchKVCache, KVCache
@@ -91,6 +93,24 @@ class MetalIndexer(nn.Module):
             and indexer.index_qk_proj.weight.shape[0] == 640
         )
 
+        # Upstream b1f2895 retains block keys even before any ranking is
+        # needed. Share the final 128 rows of the loaded affine projection.
+        projection = indexer.index_qk_proj
+        self.key_proj = None
+        if (
+            self.fused
+            and type(projection) is nn.QuantizedLinear
+            and projection.mode == "affine"
+            and projection.group_size == 64
+            and projection.bits == 4
+            and projection.weight.shape == (640, 256)
+            and projection.scales.dtype == projection.biases.dtype == mx.bfloat16
+            and "bias" not in projection
+        ):
+            self.key_proj = copy(projection)
+            for name in ("weight", "scales", "biases"):
+                self.key_proj[name] = projection[name][512:]
+
     def __call__(self, x, cache=None):
         layer = self.base
         batch, rows = x.shape[:2]
@@ -112,9 +132,22 @@ class MetalIndexer(nn.Module):
         # The matrix prefill kernel changes the FP32 dot-product order.
         limit = MATCH_LOOKUP_LIMIT if self.ordered else 8
         narrow = rows == 1 or (batch == 1 and 2 <= rows <= limit)
-        if length <= 2048 or not (narrow or prefill):
-            return layer(x, cache)
         pad = getattr(cache, "left_padding", None)
+        if length <= 2048:
+            # MLX matrix prefill can choose a different reduction at
+            # 128 outputs. Only narrow a single vector or a verifier
+            # using ordered single-vector arithmetic on every row.
+            if (
+                self.key_proj is not None
+                and batch == 1
+                and x.dtype == mx.bfloat16
+                and (rows == 1 or (self.ordered and 2 <= rows <= MATCH_LOOKUP_LIMIT))
+            ):
+                layer._update_cache(self.key_proj(x), cache, pad)
+                return None
+            return layer(x, cache)
+        if not (narrow or prefill):
+            return layer(x, cache)
         qk = layer.index_qk_proj(x)
         raw = layer._update_cache(qk[..., 512:], cache, pad)
         q = layer.q_layernorm(qk[..., :512].reshape(batch, rows, 4, 128))
