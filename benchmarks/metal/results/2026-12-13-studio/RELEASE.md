@@ -72,6 +72,21 @@ The [short trial](draft-widths-after.jsonl.gz) and its [control](draft-widths-be
 
 The [short blocks](release-small.jsonl.gz) and wide blocks matched ordinary single-token execution on 129,623,040 retained logits and 2,244 active cache arrays. The [prompt tests](release-prefill.jsonl.gz) matched the MLX expert implementation on another 904,629,760 logits and 816 arrays. These checks cover the tested inputs on the pinned software and hardware.
 
+## Through the normal service
+
+After installing [35d607c](https://github.com/kais58/qwengine-mlx/commit/35d607c28f28cc363982c97eb6d0d63d97d343ab), we compared all 43 Python and Metal source files with the tested wheel. Both Studio checkouts agreed. The 135 tests at that revision passed on the installed worker. The API kept matching enabled by default for the `code`, `qwen4` and `fast` aliases.
+
+The following requests used the same proxy and client as the [earlier service check](../2026-12-12-studio/EXPERIMENTS.md#check-through-the-usual-service). They include one seeded update to a 128-row file with an empty prompt cache for that file, and three 384-token requests with reasoning off. This is a smaller check than the HTTP comparison above. See the [original replies](../2026-12-12-studio/live-before.jsonl.gz), [new default](proxy-matching.jsonl.gz) and [explicit override](proxy-override.jsonl.gz).
+
+| Request | Same reply | Original tok/s | New tok/s | Decode gain | Original s | New s | Wall gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Edit, default | 1/1 | 90.78 | 532.13 | 5.86× | 35.601 | 7.523 | 4.73× |
+| Edit, fast | 1/1 | 90.78 | 1,316.45 | 14.50× | 35.601 | 4.123 | 8.64× |
+| New text, default | 3/3 | 102.51 | 171.24 | 1.67× | 3.902 | 2.366 | 1.65× |
+| New text, fast | 0/3 | 102.51 | 198.59 | 1.94× | 3.902 | 2.058 | 1.90× |
+
+The [next two requests](proxy-restored.jsonl.gz) left out the override and reproduced the original code and JSON replies. Each launch also passed all 18 tool-call checks through the ordinary route. The clients parsed the arguments without executing tools. The [separate schema comparison](FORCED.md) covers the optional benchmark route.
+
 ## Forecasts and expert choices
 
 The [recorder](../../trace_decode.py) at [3a29b5a](https://github.com/kais58/qwengine-mlx/commit/3a29b5a) must preserve the type of the Metal expert layer. A generic wrapper would disable the matching verifier on this build. The [regression test](../../../../metal/tests/test_trace_decode.py) confirms the recorder follows both the original layer and its view for matching blocks.
@@ -96,6 +111,7 @@ Run the [file tests](../../README.md#full-file-edits), [longer requests](../../R
 ```bash
 r=benchmarks/metal/results/2026-12-13-studio
 .venv/bin/python "$r/verify_routes.py"
+.venv/bin/python "$r/verify_service.py" --check-edits "$CHECKPOINT"
 .venv/bin/python "$r/verify_lookup.py"
 .venv/bin/python "$r/verify_lookup.py" --check-edits "$CHECKPOINT"
 ```
