@@ -122,8 +122,8 @@ def paired_order(widths, *, seed=653, pairs=6):
             yield rep, w, labels
 
 
-def paired_qmv(run, widths, previous, check):
-    """Change only the projection kernel, with a distinct name for each source."""
+def paired_projections(run, widths, previous, check, *, kernel_name="verify_qmv"):
+    """Swap projection kernels, including the previous expert tile sizes."""
     from functools import lru_cache
     from hashlib import sha256
     from importlib.resources import files
@@ -135,21 +135,21 @@ def paired_qmv(run, widths, previous, check):
 
     original = qmv.kernel
     baseline = previous.read_bytes()
-    current = files("qwengine_mlx").joinpath("verify_qmv.metal").read_bytes()
+    current = files("qwengine_mlx").joinpath(kernel_name + ".metal").read_bytes()
     if baseline == current:
         raise ValueError("identical projection kernels")
 
     @lru_cache(None)
     def prior(inputs, output):
         return mx.fast.metal_kernel(
-            name="qwengine_verify_qmv_prior",
+            name=f"qwengine_{kernel_name}_prior",
             input_names=list(inputs),
             output_names=[output],
             source=baseline.decode(),
         )
 
     def dispatch(name, inputs, output):
-        if name == "verify_qmv":
+        if name == kernel_name:
             return prior(inputs, output)
         return original(name, inputs, output)
 
@@ -161,8 +161,14 @@ def paired_qmv(run, widths, previous, check):
         counts, timings = {}, {}
         for name in order:
             before = prior.cache_info()
-            with patch.object(
-                qmv, "kernel", dispatch if name == "previous" else original
+            rows = qmv.EXPERT_ROWS
+            if name == "previous" and kernel_name == "expert_qmm":
+                rows = 8 if width <= 384 else 16
+            with (
+                patch.object(
+                    qmv, "kernel", dispatch if name == "previous" else original
+                ),
+                patch.object(qmv, "EXPERT_ROWS", rows),
             ):
                 actual, state, ns = run(width)
             if (prior.cache_info() != before) != (name == "previous"):
@@ -238,7 +244,7 @@ def measure_lookups(model, tokenizer, *, draft=False, previous=None):
         return check_cache(state, current)
 
     if previous is not None:
-        for result in paired_qmv(run, widths, previous, check):
+        for result in paired_projections(run, widths, previous, check):
             yield dict(offset=offset, positions=length, **result)
         return
     order = list(widths)

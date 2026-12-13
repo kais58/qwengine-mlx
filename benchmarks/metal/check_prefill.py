@@ -12,7 +12,7 @@ from statistics import median
 import time
 from unittest.mock import patch
 
-from check_blocks import check_cache
+from check_blocks import check_cache, paired_projections
 from edit_suite import edit_case
 
 WIDTHS = (128, 187, 256, 384, 385, 511, 768, 1024)
@@ -106,6 +106,62 @@ def time_blocks(model, ids, width, blocks, score):
     return dict(width=width, blocks=blocks, head=score, ns=samples, rows_s=rates)
 
 
+def time_experts(model, ids, previous):
+    """Compare adaptive tiles to the previous fixed 8 or 16 rows per expert."""
+    import mlx.core as mx
+    from qwengine_mlx.verify import Verifier
+
+    trials = {w: (n, score) for w, n, score in TRIALS}
+    chunks = {
+        w: [mx.contiguous(ids[:, i * w : (i + 1) * w]) for i in range(n)]
+        for w, (n, _) in trials.items()
+    }
+    for xs in chunks.values():
+        mx.eval(xs)
+
+    def run(width):
+        cache = model.make_cache()
+        verifier = Verifier(model)
+        score = trials[width][1]
+        outputs = []
+        mx.synchronize()
+        start = time.perf_counter_ns()
+        for i, x in enumerate(chunks[width]):
+            if score:
+                logits = verifier(x, cache) if i else model(x, cache=cache)
+                y = mx.argmax(logits, axis=-1)
+                mx.eval(y)
+                if i:
+                    verifier.commit(width)
+            else:
+                y = model.model(x, cache=cache)
+                mx.eval(y, [c.state for c in cache])
+            outputs.append(y)
+        elapsed = time.perf_counter_ns() - start
+        return outputs, cache, elapsed
+
+    references = {}
+
+    def check(width, outputs, cache):
+        if width not in references:
+            references[width] = outputs, cache
+        expected, state = references[width]
+        for x, y in zip(expected, outputs, strict=True):
+            if (
+                x.shape != y.shape
+                or x.dtype != y.dtype
+                or not mx.array_equal(x, y).item()
+            ):
+                raise ValueError(f"Output changed at width {width}")
+        return check_cache(state, cache)
+
+    for row in paired_projections(
+        run, trials, previous, check, kernel_name="expert_qmm"
+    ):
+        count, score = trials[row["width"]]
+        yield dict(blocks=count, head=score, **row)
+
+
 def main():
     import mlx.core as mx
     from qwengine_mlx.backend import load_engine
@@ -115,7 +171,14 @@ def main():
     parser.add_argument(
         "--time", action="store_true", help="also run five paired timings"
     )
+    parser.add_argument(
+        "--previous-qmm",
+        type=Path,
+        help="time six pairs against the trusted earlier expert_qmm.metal",
+    )
     args = parser.parse_args()
+    if args.time and args.previous_qmm is not None:
+        parser.error("choose one timing comparison")
     model, tokenizer, _ = load_engine(args.checkpoint, "gpu")
     mx.set_cache_limit(1024**3)
     mx.eval(model.state)
@@ -136,6 +199,9 @@ def main():
     with mx.config.scoped_update(MLX_MAX_OPS_PER_BUFFER=50, MLX_MAX_MB_PER_BUFFER=50):
         for width in WIDTHS:
             print(json.dumps(compare(model, ids[:, :width])), flush=True)
+        if args.previous_qmm is not None:
+            for row in time_experts(model, ids, args.previous_qmm):
+                print(json.dumps(row), flush=True)
         if args.time:
             for trial in TRIALS:
                 print(json.dumps(time_blocks(model, ids, *trial)), flush=True)
