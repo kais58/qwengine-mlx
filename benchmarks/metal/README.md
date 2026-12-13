@@ -1,6 +1,6 @@
 # Qwen4 HTTP benchmark suite
 
-The [latest Mac Studio report](results/2026-12-13-studio/RELEASE.md) compares the matching default and fast per-request setting for full-file edits, shared files and new text.
+The [Mac Studio comparison over six launch orders](results/2026-12-13-studio/RESTARTS.md) checks 648 fresh streams with the prompt cache disabled. The [previous release](results/2026-12-13-studio/RELEASE.md) also covers later changes to a shared file.
 
 The [shared-document comparison](results/2026-12-13-studio/SESSIONS.md) times groups of up to six clients. It reports aggregate throughput including prompt processing and queueing separately from each stream’s decode rate. Use the [saved-data checks](results/2026-12-13-studio/SESSIONS.md#check-the-saved-data) to verify both first attempts and fixed-length repeats.
 

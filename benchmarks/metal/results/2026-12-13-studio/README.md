@@ -1,5 +1,7 @@
 # Mac Studio checks on 13 December 2026
 
+Across [648 fresh requests](RESTARTS.md), fast mode returned 108/108 files exactly at **1,387 tokens/s**, up from 91.5. This was a **15.16×** decode gain and **8.94×** for the whole request. The matching default reached 608 tokens/s on files and 155 tokens/s on open-ended replies. It reproduced every original answer and reasoning trace.
+
 In [twelve further tests](SEQUENCES.md#twelve-further-requests), fast mode reached **1,286 tokens/s** on new text generated from one example. Each exact answer arrived at least 10× faster than on the original worker. The matching default reached 583 tokens/s.
 
 In the [first test of new sequences](HISTORY.md), each prompt supplies a single example. All ten complete outputs matched the requested text. Fast mode reached **1,237 tokens/s** and reduced median time from 37.82 to 3.185 seconds. On the [separate sampled file edits](UPDATE.md), fast mode reached **1,313 tokens/s** and returned 39 of 40 files correctly.
