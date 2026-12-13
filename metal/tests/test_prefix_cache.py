@@ -70,32 +70,42 @@ class RecurrentPrefixTests(unittest.TestCase):
                 "<|im_start|>user\n": (1, 2, 4),
             }.get(s, (6,))
 
-        store = LRUPromptCache(max_size=8)
-        store._trie = RecurrentPromptTrie()
-        worker = SimpleNamespace(
-            _cache_store=store,
-            _config=SimpleNamespace(decode_concurrency=1, prefill_step_size=1024),
-            _start_prefill=lambda g: None,
-            _prefill_chunk=lambda g, n: n,
-            _waiting=[],
-        )
-        learn_branches(worker, record=True, tokenizer=SimpleNamespace(encode=encode))
-        tokens = (
-            (1, 2, 4) + (9,) * 700 + (1, 3, 4, 5, 1, 2, 4) + (6,) * 13 + (1, 3, 4, 7)
-        )
-        for limit, opt, cut in (
-            (1, True, 710),
-            (128, True, 710),
-            (129, True, None),
-            (1, False, None),
-        ):
-            req = Request(
-                tokens, params=GenerationParams(speculative=opt), text_state="normal"
+        for enabled in (False, True):
+            store = LRUPromptCache(max_size=8)
+            store._trie = RecurrentPromptTrie()
+            worker = SimpleNamespace(
+                _cache_store=store,
+                _config=SimpleNamespace(decode_concurrency=1, prefill_step_size=1024),
+                _start_prefill=lambda g: None,
+                _prefill_chunk=lambda g, n: n,
+                _waiting=[],
             )
-            gen = SimpleNamespace(request=req, num_cached=0, max_tokens=limit)
-            worker._start_prefill(gen)
-            self.assertIs(gen.request, req)
-            self.assertEqual(gen._qw_branch_position, cut)
+            options = {"cache_chat_history": True} if enabled else {}
+            learn_branches(
+                worker, record=True, tokenizer=SimpleNamespace(encode=encode), **options
+            )
+            tokens = (
+                (1, 2, 4)
+                + (9,) * 700
+                + (1, 3, 4, 5, 1, 2, 4)
+                + (6,) * 13
+                + (1, 3, 4, 7)
+            )
+            for limit, opt, cut in (
+                (1, True, 710),
+                (128, True, 710),
+                (129, True, None),
+                (1, False, None),
+            ):
+                req = Request(
+                    tokens,
+                    params=GenerationParams(speculative=opt),
+                    text_state="normal",
+                )
+                gen = SimpleNamespace(request=req, num_cached=0, max_tokens=limit)
+                worker._start_prefill(gen)
+                self.assertIs(gen.request, req)
+                self.assertEqual(gen._qw_branch_position, cut if enabled else None)
 
     def test_file_boundary_requires_code_and_an_instruction_after_it(self):
         tokenizer = SimpleNamespace(
@@ -319,6 +329,30 @@ class RecurrentPrefixTests(unittest.TestCase):
 
 
 class EnginePrefixTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_requires_server_opt_in(self):
+        for options in ({}, {"cache_chat_history": True}):
+            with (
+                self.subTest(options=options),
+                patch.object(Engine, "__init__", return_value=None),
+                patch.object(Engine, "start", new_callable=AsyncMock),
+                patch("qwengine_mlx.chat.allow_cached_turn"),
+                patch("qwengine_mlx.chat.learn_branches") as install,
+            ):
+                engine = QwenEngine(
+                    SimpleNamespace(make_cache=lambda: [ArraysCache(2)]),
+                    None,
+                    config=SimpleNamespace(decode_concurrency=1),
+                    **options,
+                )
+                engine._worker = SimpleNamespace(
+                    _cache_store=LRUPromptCache(),
+                    _decoding=SimpleNamespace(add=lambda: None),
+                )
+                await engine.start()
+                self.assertIs(
+                    install.call_args.kwargs["cache_chat_history"], bool(options)
+                )
+
     async def test_batch_reordering_requires_explicit_opt_in(self):
         for rows, opt_in, turns in (
             (1, False, True),

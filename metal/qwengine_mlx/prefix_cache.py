@@ -215,7 +215,7 @@ def _refresh(store, request, cached):
     store._lru.push(None, key, entry.cache_type)
 
 
-def learn_branches(worker, *, record=False, tokenizer=None):
+def learn_branches(worker, *, record=False, tokenizer=None, cache_chat_history=False):
     store = worker._cache_store
     if (
         store.max_size < 4
@@ -227,7 +227,13 @@ def learn_branches(worker, *, record=False, tokenizer=None):
     step = worker._config.prefill_step_size
     record = record and step == 1024
     endings = _file_delimiters(tokenizer) if record and tokenizer is not None else set()
-    markers = _chat_markers(tokenizer) if record and tokenizer is not None else None
+    # Replaying only the question changes the projection dimensions and
+    # can change a greedy answer, even when the captured prefix is exact.
+    markers = (
+        _chat_markers(tokenizer)
+        if cache_chat_history and record and tokenizer is not None
+        else None
+    )
 
     def start_with_branch(generation):
         position = None
@@ -251,7 +257,11 @@ def learn_branches(worker, *, record=False, tokenizer=None):
                 position = _file_boundary(
                     generation.request, generation.num_cached, endings
                 )
-            if position is None and getattr(generation, "max_tokens", 129) <= 128:
+            if (
+                position is None
+                and markers
+                and getattr(generation, "max_tokens", 129) <= 128
+            ):
                 position = _chat_boundary(
                     generation.request, generation.num_cached, markers
                 )

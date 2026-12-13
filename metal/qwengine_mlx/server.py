@@ -33,6 +33,11 @@ def main():
         help="allow a short cached reply during long reads with multiple decoders (can change batched answers)",
     )
     p.add_argument(
+        "--cache-chat-history",
+        action="store_true",
+        help="save a checkpoint before short follow-up questions with prompt lookup (can change answers)",
+    )
+    p.add_argument(
         "--prefill-step-size",
         type=positive,
         default=None,
@@ -84,6 +89,7 @@ def main():
             lookup_width=args.prompt_lookup,
             draft_width=args.draft_width,
             batch_cached_turns=args.batch_cached_turns,
+            cache_chat_history=args.cache_chat_history,
         ),
         tokenizer=tokenizer,
         config=settings.ServerConfig(
