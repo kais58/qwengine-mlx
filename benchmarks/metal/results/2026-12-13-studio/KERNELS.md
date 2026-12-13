@@ -1,5 +1,7 @@
 # Which Metal changes helped the M4 Max?
 
+A [separate shared expert test](SHARED.md) found a 25% gain on an isolated projection and a 0.51% gain over three consecutive verification blocks.
+
 The same 4-bit weights feed several different operations. When a prompt spans hundreds of tokens, many of them can use the same expert. When the worker checks a handful of guesses, each expert might see just one or two rows. Both cases benefit from skipping unused rows before processing any weights.
 
 All timings below come from the [same Mac Studio](../2026-12-12-studio/). They exclude model loading and first compilation. The paired full-model tests use identical inputs for both variants, warm up each width once, randomize the width order and alternate which variant goes first for six measured pairs. Rates divide the number of supplied positions by the median elapsed time at that width. Gains are medians of the six ratios of earlier time to later time. These are **positions processed per second**. An actual request also spends time predicting tokens, correcting mistakes and sending the result.
