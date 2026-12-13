@@ -152,6 +152,7 @@ def summary(rows):
         prompt=sum(r["prompt"] for r in rows),
         cached=sum(r["cached"] for r in rows),
         generated=sum(r["tokens"] for r in rows),
+        elapsed_ns=elapsed,
         seconds=round(elapsed / 1e9, 6),
         correct_per_min=round(60e9 * good / elapsed, 3),
         output_tps=round(1e9 * sum(r["tokens"] for r in rows) / elapsed, 3),
@@ -208,14 +209,113 @@ def load(path):
         return list(map(work.parse, f))
 
 
+def aggregate(pairs, tokenizer=None):
+    """Accumulate disjoint restart trials, retaining every latency and error."""
+    reports = []
+    quality = Counter()
+    seen = set()
+    inputs = set()
+    model = None
+    for i, (a, b) in enumerate(pairs, 1):
+        report = compare(a, b, tokenizer)
+        model = model or a[0]["model"]
+        require(
+            report["trial"] == i and model == a[0]["model"],
+            "restart order or model changed",
+        )
+        for events in (a, b):
+            for wave in events[1:]:
+                for row in wave["rows"]:
+                    key = row["response_id"]
+                    require(key not in seen, "reused stream across trials")
+                    seen.add(key)
+                    if events is a:
+                        require(
+                            row["input_ids"] not in inputs,
+                            "duplicate prompt across trials",
+                        )
+                        inputs.add(row["input_ids"])
+        reports.append(report)
+        quality.update(report["quality"])
+    require(bool(reports), "no restart trials")
+
+    def rates(side):
+        return [60e9 * r[side]["correct"] / r[side]["elapsed_ns"] for r in reports]
+
+    def stats(side):
+        records = [r[side] for r in reports]
+        totals = {
+            k: sum(r[k] for r in records)
+            for k in (
+                "n",
+                "correct",
+                "generated",
+                "prompt",
+                "cached",
+                "stops",
+                "elapsed_ns",
+            )
+        }
+        return dict(
+            **totals,
+            correct_per_min=median(rates(side)),
+            pooled_correct_per_min=60e9 * totals["correct"] / totals["elapsed_ns"],
+            errors=dict(sum((Counter(r["errors"]) for r in records), Counter())),
+            early=sum(r["edits"]["early"] for r in records),
+            early_correct=sum(r["edits"]["early_correct"] for r in records),
+            edits=sum(r["edits"]["n"] for r in records),
+            last_chunk_after_edits_sent=sum(
+                g["after_edits_sent"] for r in records for g in r["overlap"]
+            ),
+            median_trial_edit_ms=median(r["edits"]["done_ms"] for r in records),
+            median_trial_scan_ms=median(r["scans"]["done_ms"] for r in records),
+        )
+
+    before, after = rates("baseline"), rates("candidate")
+    ratios = [y / x if x else None for x, y in zip(before, after, strict=True)]
+    return dict(
+        trials=len(reports),
+        quality=dict(quality),
+        baseline=stats("baseline"),
+        candidate=stats("candidate"),
+        wins=sum(y > x for x, y in zip(before, after, strict=True)),
+        median_ratio=median(ratios) if None not in ratios else None,
+        paired_ratios=ratios,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("before", type=Path)
-    parser.add_argument("after", type=Path)
+    parser.add_argument("before", type=Path, nargs="?")
+    parser.add_argument("after", type=Path, nargs="?")
+    parser.add_argument(
+        "--series",
+        type=Path,
+        help="directory of compressed dispatch-{previous,candidate}-N.jsonl.gz files",
+    )
+    parser.add_argument("--trials", type=int, default=8)
     parser.add_argument("--tokenizer", type=Path)
     args = parser.parse_args()
     tokens = Tokens(args.tokenizer) if args.tokenizer else None
-    print(json.dumps(compare(load(args.before), load(args.after), tokens), indent=2))
+    if args.series:
+        if args.before or args.after or args.trials < 1:
+            parser.error(
+                "use --series with a positive trial count and no individual files"
+            )
+
+        def pairs():
+            for i in range(1, args.trials + 1):
+                yield tuple(
+                    load(args.series / f"dispatch-{arm}-{i}.jsonl.gz")
+                    for arm in ("previous", "candidate")
+                )
+
+        result = aggregate(pairs(), tokens)
+    elif args.before and args.after:
+        result = compare(load(args.before), load(args.after), tokens)
+    else:
+        parser.error("provide two files or --series")
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

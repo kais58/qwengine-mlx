@@ -185,6 +185,15 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reused stream"):
             check.compare(self.arms[0], self.arms[0])
 
+    def test_aggregate_counts_the_pair_once(self):
+        summary = check.aggregate([self.arms])
+        self.assertEqual(summary["candidate"]["early"], 6)
+        self.assertEqual(summary["baseline"]["correct"], 38)
+        self.assertEqual(summary["median_ratio"], 1.0)
+        self.assertEqual(summary["wins"], 0)
+        with self.assertRaisesRegex(ValueError, "restart order"):
+            check.aggregate([self.arms, self.arms])
+
     def test_grade_strict_types_and_stale_quantities(self):
         truth = work.expected(1, work.plan(1)[0][0])
         row = record(self.meta["inputs"][0][0], 0)
