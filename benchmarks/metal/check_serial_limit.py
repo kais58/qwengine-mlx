@@ -1,0 +1,170 @@
+"""Cross-check the greedy timing certificates and bound any serial reuse of their edges.
+
+The relaxation charges the fastest observed time of each width everywhere.
+It also removes thinking boundaries and makes a configurable prefix free.
+Time and rate comparisons use integers or exact rationals.
+"""
+
+import argparse
+from fractions import Fraction
+import gzip
+import json
+from math import ceil
+from pathlib import Path
+from statistics import median
+
+from compare_speed import count, group, read
+import verify_wide as study
+
+DIRECTORY = Path(__file__).resolve().parent / "results/2026-12-13-studio"
+
+
+def fastest(costs):
+    """Make every measurement of a given width available at any prefix."""
+    by_width = {}
+    for row in costs:
+        for width, ns in enumerate(row, 1):
+            if type(ns) is not int or ns <= 0:
+                raise ValueError("the library needs positive integer timings")
+            if width not in by_width or ns < by_width[width]:
+                by_width[width] = ns
+    return [by_width[w] for w in range(1, len(by_width) + 1)]
+
+
+def cheapest(costs, caps, free=0):
+    """Independent forward search from every free starting boundary."""
+    if not 0 <= free < len(costs):
+        raise ValueError("invalid prefix allowance")
+    times = [0] * (free + 1) + [None] * (len(costs) - free)
+    for start, (row, cap) in enumerate(zip(costs, caps, strict=True)):
+        if not 1 <= cap <= min(len(row), len(costs) - start):
+            raise ValueError("invalid block capacity")
+        for width in range(1, cap + 1):
+            end = start + width
+            total = times[start] + row[width - 1]
+            if times[end] is None or total < times[end]:
+                times[end] = total
+    return times[-1]
+
+
+def lengths(library, n):
+    """Exact time to produce each length with reusable, position-free costs."""
+    if (
+        type(n) is not int
+        or n <= 0
+        or not library
+        or any(type(t) is not int or t <= 0 for t in library)
+    ):
+        raise ValueError("expected a positive length and nonempty cost table")
+    dp = [0]
+    for length in range(1, n + 1):
+        dp.append(min(dp[-w] + t for w, t in enumerate(library[:length], 1)))
+    return dp
+
+
+def first_feasible(dp, target):
+    """Smallest first burst that leaves a reachable 10x streaming time.
+
+    A first burst of f tokens gives f-1 tokens of free credit. The time
+    must cover exactly n-f remaining tokens. Check all possible lengths,
+    since a longer block can be cheaper than a shorter one.
+    """
+    n = len(dp) - 1
+    budget = Fraction((n - 1) * 10**9, 1) / target
+    return next(f for f in range(1, n + 1) if dp[n - f] <= budget)
+
+
+def rate(tokens, ns):
+    return Fraction(tokens * 10**9, ns)
+
+
+def control():
+    # Recover the clock at the client's recorded microsecond resolution.
+    rows = read([study.REFERENCE / "before.jsonl.gz"], require_checked=True)
+    speeds = []
+    for key, r in rows.items():
+        if group(key) == "open":
+            t = round(1e6 * r["end"]) - round(1e6 * r["events"][0])
+            speeds.append(rate(count(r) - 1, 1000 * t))
+    if len(speeds) != 18:
+        raise ValueError("expected 18 streaming baselines")
+    return median(speeds)
+
+
+def bound(table):
+    data = json.loads(gzip.decompress(table.read_bytes()))
+    cases = data["cases"]
+    study.check(cases)
+    n, maximum = study.N, study.WIDTH
+    library = fastest(row for r in cases.values() for row in r["ns"])
+    if len(library) != maximum:
+        raise ValueError("missing width")
+    peak, width = max((rate(w, t), w) for w, t in enumerate(library, 1))
+    target = 10 * control()
+    print(f"10x target {float(target):.4f} tokens/s")
+    for name in study.CASES:
+        item = cases[name]
+        values = [
+            f"{float(rate(n, item[rule]['cost_ns'])):.2f}/"
+            f"{float(rate(n, median(item[rule]['replay_ns']))):.2f}"
+            for rule in study.METRICS
+        ]
+        print(name, "table/replay", *values)
+    print(
+        f"best ratio {width} rows / {library[width - 1]} ns = {float(peak):.4f} tokens/s"
+    )
+    # Check w/t <= W/T on every edge by cross multiplication.
+    for name in study.CASES:
+        item = cases[name]
+        costs = item["ns"]
+        if any(
+            w * library[width - 1] > width * t
+            for row in costs
+            for w, t in enumerate(row, 1)
+        ):
+            raise ValueError("edge exceeds peak rate")
+        for key, limits in study.rules(study.REFERENCE, name).items():
+            for free in (0, 8, maximum):
+                observed = cheapest(costs, limits, free)
+                if observed != min(item[key]["potential"][: free + 1]):
+                    raise ValueError(f"forward and reverse minima disagree for {name}")
+    dp = lengths(library, n)
+    for free in (0, 1, 8, maximum):
+        credits = n - 1 if free else n
+        caps = [min(maximum, n - i) for i in range(n)]
+        total = cheapest([library] * n, caps, free)
+        if total != min(dp[n - free :]):
+            raise ValueError("different minima with reusable timings")
+        serial = rate(credits, total)
+        ceiling = peak * credits / (n - free)
+        if serial > ceiling:
+            raise ValueError("invalid library bound")
+        print(
+            f"free {free} credit {credits} best serial {total} ns, "
+            f"{float(serial):.2f} tokens/s, ratio bound {float(ceiling):.2f}, "
+            f"{float(100 * (1 - serial / target)):.2f}% less time needed to reach 10x"
+        )
+    required = max(1, ceil(n - (n - 1) * peak / target))
+    first = first_feasible(dp, target)
+    if first < required:
+        raise ValueError("burst bypasses peak ratio bound")
+    print("free prefix necessary at peak ratio", required)
+    print("smallest feasible initial burst with reusable timings", first)
+    # Give every step the same additional free time. The resulting
+    # per-position lower bound still rules out the target below this
+    # threshold, independently of which steps follow the free prefix.
+    per_token = Fraction((n - 1) * 10**9, n - maximum) / target
+    margin, bottleneck = min((t - w * per_token, w) for w, t in enumerate(library, 1))
+    print(
+        "per-block discount necessary with a free maximum prefix",
+        f"{float(margin / 10**6):.4f} ms at width {bottleneck}",
+    )
+    return peak
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "table", nargs="?", type=Path, default=DIRECTORY / "wide-steps.json.gz"
+    )
+    bound(parser.parse_args().table)

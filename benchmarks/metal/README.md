@@ -138,11 +138,14 @@ On an idle Studio with the pinned checkpoint, use the following commands.
 b=benchmarks/metal
 .venv/bin/python "$b/verify_wide.py" wide.json.gz --measure "$CHECKPOINT" --work measurement --seconds 2700
 .venv/bin/python "$b/verify_wide.py" wide.json.gz
+.venv/bin/python "$b/check_serial_limit.py" wide.json.gz
 ```
 
-Repeat the first command with the same work directory until the table is complete. Omit `--seconds` to run in one session. Each completed offset is saved separately. A restart compares model configuration, device, engine and measurement code, buffer limits, reference text and token hashes. Expect several hours of GPU time. The second command only needs the timing table, NumPy and the checked-in reference data.
+Repeat the first command with the same work directory until the table is complete. Omit `--seconds` to run in one session. Each completed offset is saved separately. A restart compares model configuration, device, engine and measurement code, buffer limits, reference text and token hashes. Expect several hours of GPU time. The last two commands only need the timing table, NumPy and the checked-in reference data.
 
 The sweep covers each legal start and width through 128 on the six 384-token traces. It keeps the forced thinking delimiter separate. Within each offset the candidate widths run in a deterministic shuffle against independent copies of the same prefix. A final ordinary step advances the prefix. Cloning, prompt processing and forecasting are outside each measurement. The verifier checks every returned token against ordinary generation. The selected schedules then run without cloning three times apiece. A minimum for this table is exact under these conditions. Frequency changes, contention and different algorithms can give different times.
+
+The final check recomputes shortest paths in the opposite direction. It then makes the fastest measured block of each width available anywhere, removes the forced delimiter and allows the first event to carry up to 128 free tokens. It counts 383 tokens for streaming, even when several were already delivered in the first event. The calculation uses integer nanoseconds and exact fractions to compare against ten times the original median. This bounds serial combinations of the measurements. Pipelining, new kernels and work moved before the first event can alter that bound.
 
 ## Greedy comparisons
 
