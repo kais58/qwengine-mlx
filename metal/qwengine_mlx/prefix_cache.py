@@ -147,6 +147,30 @@ def _file_boundary(request, cached, endings):
     return None
 
 
+def _long_prefix(request, cached, step):
+    """Leave room for a different final question on a large first read."""
+    end = len(request.tokens) - 1
+    # Keep at least 256 tokens outside the new checkpoint. Work from
+    # the preceding explicit checkpoint so the prefill never changes
+    # the sizes or order of its matrix multiplications.
+    tail = end - 256
+    previous = max((p for p, _ in request.checkpoints if p <= tail), default=0)
+    start = max(previous, cached)
+    if end - start < 8 * step:
+        return None
+    return start + (tail - start) // step * step
+
+
+def _refresh(store, request, cached):
+    """A hit in the pinned MLX-LM returns a copy without refreshing its age."""
+    # A recurrent state can only come from an exact stored checkpoint.
+    # Move its key without reinserting the tensors or changing byte charges.
+    key = list(request.tokens[:cached])
+    entry = store._trie.get(None, key)
+    store._lru.remove(None, key)
+    store._lru.push(None, key, entry.cache_type)
+
+
 def learn_branches(worker, *, record=False, tokenizer=None):
     store = worker._cache_store
     if (
@@ -163,6 +187,8 @@ def learn_branches(worker, *, record=False, tokenizer=None):
     def start_with_branch(generation):
         position = None
         start(generation)
+        if generation.num_cached:
+            _refresh(store, generation.request, generation.num_cached)
         queued = worker._waiting
         args = (
             store._trie,
@@ -180,7 +206,11 @@ def learn_branches(worker, *, record=False, tokenizer=None):
                 position = _file_boundary(
                     generation.request, generation.num_cached, endings
                 )
-            if position and (position - generation.num_cached) % step == 0:
+            if position is None and store.max_size >= 8:
+                aligned = _long_prefix(generation.request, generation.num_cached, step)
+                if aligned is not None:
+                    generation.request = _with_checkpoint(generation.request, aligned)
+            elif position and (position - generation.num_cached) % step == 0:
                 # No replay needed. In particular, the very first chunk
                 # starts without any DeltaNet state to replay from.
                 generation.request = _with_checkpoint(generation.request, position)

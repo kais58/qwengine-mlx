@@ -12,6 +12,8 @@ from qwengine_mlx.prefix_cache import (
     RecurrentPromptTrie,
     _file_boundary,
     _file_delimiters,
+    _long_prefix,
+    _refresh,
     branch_request,
     learn_branches,
 )
@@ -102,6 +104,80 @@ class RecurrentPrefixTests(unittest.TestCase):
         )
         self.assertEqual(original.tokens, changed.tokens)
         self.assertEqual(original.checkpoints, (system, user))
+
+    def test_long_first_read_uses_an_existing_chunk_boundary(self):
+        for end, cached, system, expected in (
+            (8191, 0, None, None),
+            (8192, 0, None, 7168),
+            (20710, 0, None, 19456),
+            (20956, 0, None, 20480),
+            (20956, 128, 128, 20608),
+            (20956, 0, 128, 20608),
+            (20956, 20480, None, None),
+            (20956, 0, 20480, None),
+        ):
+            points = [(end - 2, CheckpointKind.USER)]
+            if system:
+                points.insert(0, (system, CheckpointKind.SYSTEM))
+            request = Request(range(end + 1), checkpoints=tuple(points))
+            self.assertEqual(_long_prefix(request, cached, 1024), expected)
+            if expected:
+                self.assertEqual((expected - max(cached, system or 0)) % 1024, 0)
+
+    def test_recent_hit_keeps_the_same_cache_object_and_byte_charge(self):
+        store = LRUPromptCache(max_size=4, max_bytes=1000)
+        store._trie = RecurrentPromptTrie()
+
+        def add(key):
+            store.insert_cache(
+                None, [1, key], [ArraysCache(1)], cache_type="user", nbytes=100
+            )
+
+        for i in range(4):
+            add(i)
+        key = Request((1, 0, 4, 5))
+        initial = store._trie.get(None, [1, 0])
+        for i in range(4, 50):
+            _refresh(store, key, 2)
+            add(i)
+            self.assertIs(store._trie.get(None, [1, 0]), initial)
+            self.assertEqual((len(store), store.nbytes), (4, 400))
+        self.assertIsNone(store._trie.search(None, [1, 1, 4]).shorter)
+        for i in range(50, 54):
+            add(i)
+        self.assertIsNone(store._trie.search(None, [1, 0, 4]).shorter)
+
+    def test_reuse_long_documents_between_independent_sessions(self):
+        store = LRUPromptCache(max_size=32)
+        store._trie = RecurrentPromptTrie()
+
+        def fetch(gen):
+            _, rest = store.fetch_nearest_cache(None, list(gen.request.tokens[:-1]))
+            gen.num_cached = len(gen.request.tokens) - 1 - len(rest)
+
+        worker = SimpleNamespace(
+            _cache_store=store,
+            _config=SimpleNamespace(decode_concurrency=1, prefill_step_size=1024),
+            _start_prefill=fetch,
+            _prefill_chunk=lambda g, n: n,
+            _waiting=[],
+        )
+        learn_branches(worker, record=True)
+        for i in range(54):
+            tokens = [i % 3] * 20870 + [i] * (90 + 3 * i)
+            gen = SimpleNamespace(request=Request(tokens))
+            worker._start_prefill(gen)
+            self.assertEqual(gen.num_cached, 0 if i < 3 else 20480)
+            self.assertIsNone(gen._qw_branch_position)
+            checkpoints = gen.request.checkpoints or [(len(tokens) - 1, "user")]
+            for stop, kind in checkpoints:
+                store.insert_cache(
+                    None, tokens[:stop], [ArraysCache(1)], cache_type=kind, nbytes=10
+                )
+            store.insert_cache(
+                None, tokens + [42], [ArraysCache(1)], cache_type="assistant", nbytes=10
+            )
+            self.assertLessEqual(len(store), 32)
 
     def test_same_reusable_checkpoint_as_upstream(self):
         reference, index = PromptTrie(), RecurrentPromptTrie()
