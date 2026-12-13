@@ -1,5 +1,6 @@
 """Single-row target verification, with the normal MLX-LM text reader."""
 
+import keyword
 import re
 from collections import deque
 from contextlib import nullcontext
@@ -9,6 +10,10 @@ import mlx.core as mx
 from .options import MATCH_LOOKUP_LIMIT
 from .reasoning import thinking_limit, thinking_processor
 from .verify import Verifier, supports_ordered
+
+
+def _word(c):
+    return c.isalnum() or c == "_"
 
 
 class Lookup:
@@ -31,6 +36,7 @@ class Lookup:
         self.hints = None
         self.change = None
         self.edits = {}
+        self.probes_left = 0
 
     def _learn(self, tokens, pos):
         """Infer a short substitution after the target rejoined the source."""
@@ -78,8 +84,8 @@ class Lookup:
             if old and new:
                 self._remember(pos, old, new)
 
-    def _quoted_terms(self, pos):
-        """Two inline code spans around one fenced file may suggest a patch.
+    def _edit_hints(self, pos):
+        """A pair of inline code spans or a named replacement can suggest an edit.
 
         Only use the hint when exactly one of the terms exists in the file.
         As with learned substitutions, the target can reject it at any point.
@@ -90,9 +96,31 @@ class Lookup:
         if len(pieces) != 3:
             return
         before, source, after = pieces
-        terms = re.findall(r"`([^`\n]{1,80})`", before + "\n" + after)
+        instruction = before + "\n" + after
+        terms = re.findall(r"`([^`\n]{1,80})`", instruction)
         if len(terms) == 2 and terms[0] in source and terms[1] not in source:
             self._spellings(pos, *terms)
+            return
+        # Restrict unquoted hints to identifier pairs. An ordinary phrase
+        # like "return the answer to me" gives no evidence of a rename.
+        name = r"([A-Za-z_]\w{2,63})"
+        hints = re.findall(
+            rf"\b{name}(?:\s+(?:class|variable|parameter|method|function|field))?"
+            rf"\s+(?:to|with|as)\s+{name}\b",
+            instruction,
+        )
+        if len(hints) > 4:
+            return
+        for old, new in hints:
+            if (
+                not any(c.isupper() or c == "_" for c in old + new)
+                or keyword.iskeyword(old)
+                or keyword.iskeyword(new)
+                or new in source
+                or not re.search(r"\b" + old + r"\b", source)
+            ):
+                continue
+            self._spellings(pos, old, new)
 
     def _remember(self, pos, old, new):
         p = self.prompt
@@ -106,7 +134,21 @@ class Lookup:
                 matches.append(i)
                 if len(matches) > 32:
                     return
+        term = (
+            self.tokenizer.decode(old)
+            if self.tokenizer is not None and matches
+            else None
+        )
         for i in matches:
+            if term:
+                # A token boundary can be inside a longer name. Avoid
+                # suggesting changes to "get_count" when renaming "count".
+                left = self.tokenizer.decode(p[i - 1 : i]) if i else ""
+                right = self.tokenizer.decode(p[i + len(old) : i + len(old) + 1])
+                if (left and _word(left[-1]) and _word(term[0])) or (
+                    right and _word(right[0]) and _word(term[-1])
+                ):
+                    continue
             overlaps = [
                 j for j, (n, _) in self.edits.items() if j < i + len(old) and j + n > i
             ]
@@ -192,10 +234,12 @@ class Lookup:
                     if self.change:
                         self._learn(tokens, pos)
             if self.hints is None:
-                self._quoted_terms(pos)
+                self._edit_hints(pos)
                 self.hints = self._breakpoints(pos - (len(tokens) - len(self.prompt)))
         self.origin = len(tokens)
         width = self.width if confident else min(64, self.width)
+        if self.probes_left and min(len(self.prompt) - pos, room) > 256:
+            width = min(width, 192)
         end = min(len(self.prompt), pos + min(room, width) - 1)
         if confident and self.hints:
             for hint in self.hints:
@@ -210,6 +254,14 @@ class Lookup:
         self.continuation = None
         if not proposal:
             return
+        # A recent break often precedes other changes. Limit the work
+        # discarded on the next rejection until two probes have succeeded.
+        if self.width > 256:
+            if len(accepted) <= len(proposal):
+                if len(accepted) < 128 or len(accepted) * 2 <= len(proposal):
+                    self.probes_left = 2
+            elif self.probes_left and len(accepted) >= 192:
+                self.probes_left -= 1
         last = self.source[len(accepted) - 1]
         if last is None:
             self.edits.clear()

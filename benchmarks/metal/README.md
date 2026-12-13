@@ -67,6 +67,8 @@ b=benchmarks/metal
 
 Restart with an empty prompt cache between the last two commands to compare cold requests. Both use the same eight tasks, including a function move, comment removal and changes in several places. The expected results come from applying literal substitutions to `7fb00d9` in a full clone. The client records incorrect files too. Report both agreement with the original model and correctness against the expected files.
 
+Add `--extra` to include six more files with two identifier changes each. The reference uses whole-word substitutions, including occurrences inside comments and strings. This is a stricter test than checking whether the code runs.
+
 ## Matching verification across long copies
 
 With the HTTP worker stopped, run the following against the pinned model.

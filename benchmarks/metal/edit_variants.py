@@ -3,6 +3,7 @@
 import argparse
 import ast
 from pathlib import Path
+import re
 import subprocess
 
 from edit_suite import Edits, SOURCE, edit_prompt
@@ -130,14 +131,62 @@ def cases(repo):
         yield "changes/" + task, *edit_prompt(instruction, original, updated)
 
 
-def run(client, repo, **options):
+def rename_pairs(repo):
+    """Use six files and identifiers absent from the initial change suite."""
+    for path, a, b, c, d in [
+        (
+            "qwengine_mlx/prefix_cache",
+            "checkpoint",
+            "last_hit",
+            "matched",
+            "match_length",
+        ),
+        (
+            "tests/test_decode_buffers",
+            "limits",
+            "read_limits",
+            "decoding",
+            "decode_queue",
+        ),
+        ("tests/test_kernels", "mults", "multipliers", "histories", "input_histories"),
+        ("tests/test_mapped", "weight_map", "parameter_map", "tables", "all_tables"),
+        ("tests/test_prefix_cache", "reference", "baseline_trie", "expected", "wanted"),
+        (
+            "tests/test_reasoning",
+            "forced",
+            "forced_scores",
+            "ordinary",
+            "normal_scores",
+        ),
+    ]:
+        original = subprocess.check_output(
+            ["git", "-C", repo, "show", f"{SOURCE}:metal/{path}.py"], text=True
+        ).rstrip("\n")
+        instruction = (
+            f"Rename {a} to {b}. Also change {c} to {d}. "
+            "Use these changes on every occurrence of the two whole identifiers."
+        )
+        updated = original
+        for name, replacement in [(a, b), (c, d)]:
+            updated, changed = re.subn(r"\b" + name + r"\b", replacement, updated)
+            if changed < 2:
+                raise ValueError(f"Expected multiple uses of {name} in {path}")
+        ast.parse(updated)
+        yield (
+            "renames/" + path.split("/")[-1],
+            *edit_prompt(instruction, original, updated),
+        )
+
+
+def run(client, repo, *, extra=False, **options):
     from suite import msg
 
     client.expected = None
     client.chat("warmup", msg("List the integers from one to twenty."), 24)
-    for case, messages, expected in cases(repo):
-        client.expected = expected
-        client.chat(case, messages, 4096, **options)
+    for group in (cases, rename_pairs) if extra else (cases,):
+        for case, messages, expected in group(repo):
+            client.expected = expected
+            client.chat(case, messages, 4096, **options)
     client.expected = None
 
 
@@ -164,6 +213,11 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="qwen4")
     parser.add_argument("--url", default="http://127.0.0.1:8080/v1")
     parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--extra",
+        action="store_true",
+        help="Include six pairs of whole-word renames on other files",
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
         "--override-check",
@@ -175,6 +229,13 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.override_check:
+        if args.extra:
+            parser.error("--extra is for the multi-part suite")
         OverrideCheck(args).exercise(args.repo)
     else:
-        run(Edits(args), args.repo, **({"match_greedy": False} if args.fast else {}))
+        run(
+            Edits(args),
+            args.repo,
+            extra=args.extra,
+            **({"match_greedy": False} if args.fast else {}),
+        )

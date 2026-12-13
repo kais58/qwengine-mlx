@@ -251,6 +251,55 @@ class LookupTests(unittest.TestCase):
             lookup.propose(tokens + p[9:70], 96)[:4], [1024, 1025, 1026, 76]
         )
 
+    def test_two_unquoted_identifiers_respect_word_boundaries(self):
+        tokenizer = SimpleNamespace(
+            encode=lambda s, **kwargs: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        prefix = "Rename count to row_count. Also change Item to Label."
+        source = "header\ncount get_count counts Item ItemList Count\n" + "x" * 90
+        p = tokenizer.encode(f"{prefix}\n```\n{source}\n```")
+        lookup = Lookup(p, 768, tokenizer)
+        probe = lookup.propose(p + tokenizer.encode("header\n"), 1024)
+        self.assertTrue(
+            tokenizer.decode(probe).startswith(
+                "row_count get_count counts Label ItemList Count\n"
+            )
+        )
+        # A model that leaves count alone must win over the proposed edit.
+        actual = tokenizer.encode(
+            "count get_count counts Item ItemList Count\n" + "x" * 90
+        )
+        n = accepted_count(probe, actual[: len(probe) + 1], frozenset())
+        self.assertEqual(n, 1)
+        lookup.observe(probe, actual[:n])
+        self.assertFalse(lookup.edits)
+
+    def test_short_probes_after_a_rejection_then_resume_long_copies(self):
+        source = list(range(2000))
+        lookup = Lookup(source, 768)
+        context = source + source[:9]
+        probe = lookup.propose(context, 2000)
+        self.assertEqual(len(probe), 63)
+        lookup.observe(probe, source[9:40] + [2500])
+        context.extend(source[9:40] + [2500] + source[41:47])
+        pos = 47
+        for width in (192, 192, 768):
+            block = lookup.propose(context, 2000)
+            self.assertEqual(block, source[pos : pos + width - 1])
+            out = source[pos : pos + width]
+            lookup.observe(block, out)
+            pos += width
+            context.extend(out)
+
+    def test_short_copy_limit_survives_a_rejection(self):
+        source = list(range(1200))
+        lookup = Lookup(source, 128)
+        probe = lookup.propose(source + source[:9], 1200)
+        lookup.observe(probe, source[9:40] + [2500])
+        context = source + source[:40] + [2500] + source[41:47]
+        self.assertEqual(lookup.propose(context, 1200), source[47:174])
+
     def test_quoted_terms_are_proposals_and_can_be_rejected(self):
         tokenizer = SimpleNamespace(
             encode=lambda s, **kwargs: list(map(ord, s)),
