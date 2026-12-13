@@ -96,7 +96,7 @@ class Client(Run):
 
 
 @contextmanager
-def worker(args, profile):
+def worker(args, profile, *, cache_entries=0, cache_mib=0):
     root = args.original if profile == "original" else args.candidate
     root = root.resolve(strict=True)
     engine = fingerprint(root)
@@ -126,9 +126,9 @@ def worker(args, profile):
         "--ple",
         "gpu",
         "--prompt-cache-entries",
-        "0",
+        str(cache_entries),
         "--prompt-cache-mib",
-        "0",
+        str(cache_mib),
     ]
     if profile != "original":
         command.extend(
