@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks/metal"))
 import turn_suite as suite  # noqa: E402
-from compare_turns import HISTORY, LENGTHS, ORIGINAL, compare, validate  # noqa: E402
+from compare_turns import HISTORY, LENGTHS, ORIGINAL, check_state, compare, validate  # noqa: E402
 
 
 class HistoryClientTests(unittest.TestCase):
@@ -81,6 +81,39 @@ class HistoryClientTests(unittest.TestCase):
         self.assertEqual(r["work"]["cached"], 9 * (89 + 729 + 3610))
         self.assertEqual(r["cases"]["five"]["reply"]["ms"], 0.1)
         self.assertNotIn("reply", r["cases"]["calls"])
+        reply = r["cases"]["five"]["reply"]
+        self.assertEqual(reply["cold_ms"], 0.999)
+        self.assertEqual(reply["next_ms"], 0.1)
+        self.assertEqual(reply["ten_ms"], 1.899)
+        self.assertEqual(r["work"]["median_50_replies_ms"], 9.495)
+
+    def test_cache_measurements_include_full_and_rewound_arrays(self):
+        rows = [
+            dict(
+                case=k,
+                cut=n,
+                prompt=LENGTHS[k],
+                offset=offset,
+                cold_arrays=102,
+                shared_arrays=102,
+                cold_logits=(LENGTHS[k] - 1 - offset) * 248320,
+                separate_read_changed_arrays=0,
+                separate_read_changed_values=0,
+            )
+            for (k, n), offset in zip(HISTORY.items(), (0, 0, 3072), strict=True)
+        ]
+        check_state(rows)
+        for key in (
+            "cold_logits",
+            "cut",
+            "shared_arrays",
+            "separate_read_changed_values",
+        ):
+            with self.subTest(key=key):
+                bad = deepcopy(rows)
+                bad[-1][key] += 1
+                with self.assertRaises(ValueError):
+                    check_state(bad)
 
     def test_reject_inconsistent_overall_answer_digest(self):
         row = self.generate("original", exact=True)
