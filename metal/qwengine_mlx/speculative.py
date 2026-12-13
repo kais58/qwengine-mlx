@@ -9,6 +9,7 @@ from itertools import islice
 
 import mlx.core as mx
 
+from .history import Repetitions
 from .options import MATCH_LOOKUP_LIMIT
 from .reasoning import thinking_limit, thinking_processor
 from .verify import Verifier, speculation_limit, supports_ordered
@@ -405,6 +406,11 @@ class VerifiedRow:
         self.lookup = (
             Lookup(request.tokens, lookup_width, tokenizer) if lookup_width else None
         )
+        self.repetitions = (
+            Repetitions(self.start, lookup_width, tokenizer)
+            if lookup_width >= 16 and self.limits and sampler is None
+            else None
+        )
         self.pending = None
         self.tokenizer = tokenizer
         self.budget = None
@@ -576,13 +582,19 @@ class VerifiedRow:
         if self.budget is not None and i <= self.budget:
             room = min(room, max(1, self.budget - i))
         lookup = []
+        repeated = False
         if self.lookup and i > 0 and room > 1:
             lookup = self.lookup.propose(self.tokens, room)
+            if not lookup and self.repetitions:
+                lookup = self.repetitions.propose(self.tokens, room)
+                repeated = bool(lookup)
         drafting = self.drafter is not None and self.retry_at is None
         block = i > 0 and room >= 2 and (lookup or drafting)
         if block and self.pending is None:
             out = self._block(i, room, lookup)
-            if lookup:
+            if repeated:
+                self.repetitions.observe(len(self.tokens), len(lookup) + 1, len(out))
+            elif lookup:
                 self.lookup.observe(lookup, out)
         else:
             if self.lookup:

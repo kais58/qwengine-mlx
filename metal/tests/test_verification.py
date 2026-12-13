@@ -788,6 +788,45 @@ class VerificationTests(unittest.TestCase):
             )
             self.assertCacheClose(cache, self.prefill(tokens))
 
+    def test_repeated_answer_drains_lookahead_and_rejects_an_incorrect_counter(self):
+        prefix = list(range(17))
+        tokenizer = SimpleNamespace(
+            encode=lambda s, **kw: list(map(ord, s)),
+            decode=lambda ids: "".join(map(chr, ids)),
+        )
+        text = "".join(f"x={i:02d}, " for i in range(45)).replace("x=12", "x=78")
+        expected = tokenizer.encode(text)
+        gen = SimpleNamespace(
+            request=SimpleNamespace(tokens=prefix, text_state="text"),
+            prompt_cache=self.prefill(prefix[:-1]),
+            max_tokens=len(expected),
+            eos_token_ids=frozenset(),
+            num_generated=0,
+        )
+        limits = {"MLX_MAX_OPS_PER_BUFFER": 600}
+        row = VerifiedRow(self.model, gen, tokenizer, limits, None, 128, 8)
+
+        def target(logits, index):
+            return mx.array(expected[index : index + len(logits)])
+
+        with (
+            patch.object(row, "_choose", target),
+            patch.object(row.lookup, "observe") as from_prompt,
+            patch.object(
+                row.repetitions, "observe", wraps=row.repetitions.observe
+            ) as observe,
+        ):
+            while gen.num_generated < gen.max_tokens:
+                gen.num_generated += len(row.advance())
+            from_prompt.assert_not_called()
+            blocks = [c.args[1:] for c in observe.call_args_list]
+            self.assertGreaterEqual(len(blocks), 3)
+            self.assertLess(blocks[0][1], blocks[0][0])
+            self.assertTrue(any(w == n and n > 64 for w, n in blocks))
+        cache, actual = row.checkpoint()
+        self.assertEqual(actual, prefix + expected)
+        self.assertCacheClose(cache, self.prefill(actual))
+
     def test_incorrect_order(self):
         cache = self.prefill([1, 2])
         verify = Verifier(self.model)
