@@ -3,10 +3,10 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 import time
 
-from suite import Run, msg
+from suite import PROMPTS, Run, msg
 from summarize import cached, ttft
 
 QUESTION = (
@@ -50,7 +50,8 @@ def continuation(tokenizer, messages, tail):
     return result
 
 
-def run(client, *, length=16384, tails=(513, 0, 513)):
+def run(client, *, length=16384, with_stream=False):
+    tails = (192, 0, 192) if with_stream else (513, 0, 513)
     for trial, tail in enumerate(tails):
         prefix = f"turn/{trial}"
         history, keys = client.ledger(4096, 4801 + trial, question=QUESTION)
@@ -58,7 +59,18 @@ def run(client, *, length=16384, tails=(513, 0, 513)):
         scan, other = client.ledger(length, 5801 + trial, question=QUESTION)
         seed = client.chat(prefix + "/seed", history, 64, expected=keys)
         barrier = Barrier(2)
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(3) as pool:
+            if with_stream:
+                ready = Event()
+                active = pool.submit(
+                    client.chat,
+                    prefix + "/live",
+                    msg(f"Trial {7801 + trial}. " + PROMPTS["code"]),
+                    192,
+                    first_event=ready,
+                )
+                if not ready.wait(30):
+                    raise ValueError("no output from active decoder")
             first = pool.submit(
                 client.chat, prefix + "/scan", scan, 64, barrier=barrier, expected=other
             )
@@ -66,6 +78,17 @@ def run(client, *, length=16384, tails=(513, 0, 513)):
             time.sleep(1)
             small = client.chat(prefix + "/reply", warm, 64, expected=keys)
             large = first.result()
+            if with_stream:
+                live = active.result()
+                overlapped = (
+                    live["events"][0] <= large["start"] < small["start"] < live["end"]
+                )
+                if (
+                    not live.get("stream_checked")
+                    or live.get("finish") != "length"
+                    or not overlapped
+                ):
+                    raise ValueError("missing active stream")
         for r in (seed, small, large):
             if (
                 r.get("status") != 200
@@ -100,5 +123,10 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="qwen4")
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--with-stream",
+        action="store_true",
+        help="Use three clients and 192-token tails",
+    )
     args = parser.parse_args()
-    run(Run(args))
+    run(Run(args), with_stream=args.with_stream)
