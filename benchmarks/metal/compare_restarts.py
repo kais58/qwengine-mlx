@@ -26,7 +26,11 @@ def require(ok, msg):
 
 
 def expected(repo, tokenizer=None):
-    for name, messages, limit, effort, target in requests(repo):
+    yield from expected_jobs(requests(repo), tokenizer)
+
+
+def expected_jobs(jobs, tokenizer=None):
+    for name, messages, limit, effort, target in jobs:
         prompt = tokens = None
         if tokenizer is not None:
             ids = tokenizer.apply_chat_template(
@@ -54,8 +58,7 @@ def signature(r):
     return (r["answer_sha256"], r["reasoning_sha256"], r["tokens"], r["finish"])
 
 
-def verify_rows(rows, cases):
-    require(len(rows) == len(cases) == 36, "expected 36 measured streams")
+def verify_streams(rows, cases):
     end = 0
     for row, (name, limit, effort, prompt_hash, answer, prompt, tokens) in zip(
         rows, cases, strict=True
@@ -102,6 +105,11 @@ def verify_rows(rows, cases):
         require(row["finish"] in ("stop", "length"), "unfinished response")
         if answer is not None and answer == row["answer_sha256"] and tokens is not None:
             require(tokens == row["tokens"], "incorrect accounting for an exact file")
+
+
+def verify_rows(rows, cases):
+    require(len(rows) == len(cases) == 36, "expected 36 measured streams")
+    verify_streams(rows, cases)
     require(sum(r["prompt"] for r in rows[:18]) == 51014, "different input files")
     require(sum(r["prompt"] for r in rows[18:]) == 921, "different new-text inputs")
 
