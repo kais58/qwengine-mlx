@@ -61,7 +61,7 @@ def fingerprint(folder):
     return h.hexdigest()
 
 
-def record(row, messages):
+def record(row, messages, *, allow_one_event=False):
     if row.get("error") or row.get("status") != 200 or not row.get("stream_checked"):
         raise RuntimeError(f"incomplete stream {row['case']}")
     usage = row["usage"]
@@ -71,7 +71,11 @@ def record(row, messages):
     ):
         raise ValueError("unexpected cache hit or token accounting")
     stamps = [round(1e6 * t) for t in [row["start"], *row["events"], row["end"]]]
-    if len(stamps) < 4 or stamps != sorted(stamps) or stamps[-1] == stamps[1]:
+    if (
+        len(stamps) < (3 if allow_one_event else 4)
+        or stamps != sorted(stamps)
+        or stamps[-1] == stamps[1]
+    ):
         raise ValueError("invalid stream clocks")
     if row["reasoning_chars"] and "reasoning_sha256" not in row:
         raise ValueError("missing reasoning digest")
