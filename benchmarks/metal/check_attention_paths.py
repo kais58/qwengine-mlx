@@ -175,7 +175,7 @@ def check(data):
             ):
                 raise ValueError("invalid key-only update")
             if policy == "tiled" and (
-                width % 256 or width * ((start + width) // 4) <= 16 * 1024**2
+                width != 1024 or width * ((start + width) // 4) <= 24 * 1024**2
             ):
                 raise ValueError("unexpected staging")
             if "native" in labels:

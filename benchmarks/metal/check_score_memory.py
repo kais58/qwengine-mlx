@@ -36,20 +36,20 @@ OFFSETS = (65536, 98304, 120832)
 CHUNKS = 3
 
 
-def order(rounds):
+def order(rounds, variants):
     """Warm up once, then rotate the labels and their direction."""
-    yield 0, TILES
+    yield 0, variants
     for i in range(rounds):
-        labels = TILES[i % 3 :] + TILES[: i % 3]
+        labels = variants[i % 3 :] + variants[: i % 3]
         yield i + 1, labels if i % 2 == 0 else labels[::-1]
 
 
-def trial(name, offset, width, parts, prepare, run, check, rounds):
-    ns = {tile: [] for tile in TILES}
-    memory = {tile: [] for tile in TILES}
+def trial(name, offset, width, parts, prepare, run, check, rounds, variants):
+    ns = {tile: [] for tile in variants}
+    memory = {tile: [] for tile in variants}
     reference = None
     counts = None
-    for i, labels in order(rounds):
+    for i, labels in order(rounds, variants):
         for tile in labels:
             state = prepare()
             mx.synchronize()
@@ -96,7 +96,7 @@ def equal(reference, actual):
     return sum(a.size for a in actual)
 
 
-def index(width, length):
+def index(width, length, variants=TILES):
     q = mx.random.normal((1, 4, width, 128))
     data = mx.random.normal((1, 1, length + 91, 128)).astype(mx.bfloat16)
     pad = mx.array([17], mx.int32)
@@ -111,7 +111,7 @@ def index(width, length):
         mx.eval(result)
         return result
 
-    trial("index", length - width, width, 1, lambda: None, run, equal, 12)
+    trial("index", length - width, width, 1, lambda: None, run, equal, 12, variants)
     mx.clear_cache()
 
 
@@ -130,7 +130,7 @@ def ledger(tokenizer):
     return mx.array([tokens])
 
 
-def span(model, base, ids, offset):
+def span(model, base, ids, offset, variants):
     inputs = [
         mx.contiguous(ids[:, start : start + 1024])
         for start in range(offset, offset + CHUNKS * 1024, 1024)
@@ -182,10 +182,10 @@ def span(model, base, ids, offset):
             arrays=check_cache(reference[1], actual[1]),
         )
 
-    trial("model", offset, 1024, CHUNKS, prepare, run, check, 6)
+    trial("model", offset, 1024, CHUNKS, prepare, run, check, 6, variants)
 
 
-def full(checkpoint):
+def full(checkpoint, variants=TILES):
     from qwengine_mlx.backend import load_engine
     from qwengine_mlx.verify import supports_ordered
 
@@ -198,7 +198,7 @@ def full(checkpoint):
     for start in range(0, max(OFFSETS) + 1, 1024):
         if start in OFFSETS:
             mx.eval([s.state for s in cache])
-            span(model, cache, ids, start)
+            span(model, cache, ids, start, variants)
         if start < max(OFFSETS):
             model.model(ids[:, start : start + 1024], cache=cache)
             mx.async_eval([s.state for s in cache])
@@ -206,15 +206,33 @@ def full(checkpoint):
 
 
 def main():
+    # Compare the explicit waits originally tested at 056479f, or keep
+    # the same 256-row grouping and change only submission timing.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path, nargs="?")
+    parser.add_argument(
+        "--nonblocking",
+        action="store_true",
+        help="compare lazy and queued groups against one matrix",
+    )
     args = parser.parse_args()
     mx.set_cache_limit(1024**3)
     mx.random.seed(118)
-    for width, length in CASES:
-        index(width, length)
-    if args.checkpoint:
-        full(args.checkpoint)
+    grouped = indexer._large_prefill
+
+    def measured(q, data, pad, length, tile):
+        if tile == "queued":
+            return grouped(q, data, pad, length, 256)
+        if tile == "lazy":
+            return grouped(q, data, pad, length, 256, submit=lambda _: None)
+        return grouped(q, data, pad, length, tile, submit=mx.eval)
+
+    variants = (0, "lazy", "queued") if args.nonblocking else TILES
+    with patch.object(indexer, "_large_prefill", measured):
+        for width, length in CASES:
+            index(width, length, variants)
+        if args.checkpoint:
+            full(args.checkpoint, variants)
 
 
 if __name__ == "__main__":

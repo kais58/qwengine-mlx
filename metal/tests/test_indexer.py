@@ -39,11 +39,12 @@ class IndexerTests(unittest.TestCase):
                 mx.array_equal(_prefill_scores(q, data, pad, n), expected).item()
             )
 
-    def test_large_prefill_reuses_score_planes_without_shifting_masks(self):
+    def test_large_prefill_queues_groups_without_shifting_masks(self):
         self.assertFalse(_stage_scores(1024, 16384))
-        self.assertTrue(_stage_scores(1024, 16385))
+        self.assertFalse(_stage_scores(1024, 24576))
+        self.assertTrue(_stage_scores(1024, 24577))
         self.assertFalse(_stage_scores(1023, 32768))
-        self.assertTrue(_stage_scores(768, 32768))
+        self.assertFalse(_stage_scores(768, 32768))
         mx.random.seed(116)
         # Use a smaller number of key blocks to cover a short final tile
         # and a nonzero left pad without requiring the Studio's memory.
@@ -52,7 +53,14 @@ class IndexerTests(unittest.TestCase):
             data = mx.random.normal((1, 1, n + 17, 128)).astype(mx.bfloat16)
             pad = mx.array([23])
             ref = selected_positions(_prefill_scores(q, data, pad, n), pad, n)
-            out = _large_prefill(q, data, pad, n, tile)
+            pending = []
+
+            def submit(ids):
+                pending.append(ids.shape)
+                mx.async_eval(ids)
+
+            out = _large_prefill(q, data, pad, n, tile, submit=submit)
+            self.assertEqual(pending, [(1, tile, 512)] * ((rows - 1) // tile))
             for a, b in zip(ref, out, strict=True):
                 self.assertTrue(mx.array_equal(a, b).item())
 

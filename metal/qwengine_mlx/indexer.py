@@ -93,13 +93,12 @@ def _positions(top, pad, length):
     )
 
 
-# Above 256 MiB of raw score planes the M4 can benefit from recycling
-# the scratch storage in stages (upstream 9de5e1e). Keep MLX's matrix
-# operation and all four FP32 heads, with the full block axis in each tile.
+# Split very large score matrices along the query axis. Keep the full
+# block axis and the original four FP32 reductions within each group.
 _PREFILL_TILE = 256
 
 
-def _large_prefill(q, data, pad, length, tile):
+def _large_prefill(q, data, pad, length, tile, *, submit=mx.async_eval):
     keys = _key_matrix(data, pad, length)
     rows = q.shape[2]
     top = []
@@ -111,14 +110,16 @@ def _large_prefill(q, data, pad, length, tile):
         top.append(_top_blocks(scores))
         del scores
         if stop < rows:
-            # Keeping separate lazy graphs or using async_eval retains
-            # nearly all the score buffers until the query finishes.
-            mx.eval(top[-1])
+            # Submit early without stalling the next layer. Waiting for each
+            # tile saves memory but slows down the complete model.
+            submit(top[-1])
     return _positions(mx.concatenate(top, axis=1), pad, length)
 
 
 def _stage_scores(rows, blocks):
-    return rows % 256 == 0 and rows * blocks > 16 * 1024**2
+    # The complete 1,024-row prefill trials benefited above 384 MiB of
+    # raw scores (four FP32 planes). Keep smaller queries on one matrix.
+    return rows == 1024 and rows * blocks > 24 * 1024**2
 
 
 class MetalIndexer(nn.Module):
