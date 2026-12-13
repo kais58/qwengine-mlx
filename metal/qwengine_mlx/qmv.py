@@ -11,6 +11,20 @@ from .options import MATCH_LOOKUP_LIMIT
 GROUP = 4
 
 
+def _activation_sums(x):
+    """Precompute the affine offset terms once per lane on wide blocks."""
+    elements = 8 if x.shape[-1] == 256 else 16
+    count = x.size // elements
+    return kernel("activation_sums", ("src",), "sums")(
+        inputs=[x],
+        template=[("E", elements)],
+        grid=(count, 1, 1),
+        threadgroup=(min(256, count), 1, 1),
+        output_shapes=[(count,)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
 def project(layer, x, groups=None, *, up=None):
     """Match the reduction order of the single-input Q4 path."""
     routed = groups is not None
@@ -19,21 +33,27 @@ def project(layer, x, groups=None, *, up=None):
     shape = (1, x.shape[1], 8, n) if routed else (1, x.shape[1], n)
     # Unused inputs of the dense and down specializations are aliases.
     extra = up if gated else layer
-    # Four rows per tile improve occupancy on wider lookups. Keep the
-    # whole short draft in one tile and reuse the per-expert groups.
-    rows = GROUP if routed else (4 if x.shape[1] >= 16 else min(x.shape[1], 8))
+    # Up to six positions fit best in a single dense tile. The seventh
+    # and eighth rows benefit from two smaller tiles on the M4 Max.
+    rows = GROUP if routed else (4 if x.shape[1] > 6 else x.shape[1])
+    shared = x.shape[1] >= 16
+    sums = _activation_sums(x) if shared else layer.weight
     tiles = len(groups) if routed else (x.shape[1] + rows - 1) // rows
     weights = layer.weight, layer.scales, layer.biases
     second = extra.weight, extra.scales, extra.biases
     return kernel(
-        "verify_qmv", ("src", "w", "sc", "bi", "groups", "uw", "us", "ub"), "out"
+        "verify_qmv",
+        ("src", "w", "sc", "bi", "groups", "uw", "us", "ub", "sums"),
+        "out",
     )(
-        inputs=[x, *weights, groups if routed else layer.weight, *second],
+        inputs=[x, *weights, groups if routed else layer.weight, *second, sums],
         template=[
             ("T", x.dtype),
             ("K", x.shape[-1]),
             ("ROWS", rows),
+            ("TILED", not routed and tiles > 1),
             ("PARTIAL", not routed and x.shape[1] % rows != 0),
+            ("PRECOMPUTE", shared),
             ("ROUTED", routed),
             ("GATED", gated),
             ("STRIDE", 8 if routed and x.ndim == 3 else 1),

@@ -17,7 +17,7 @@ if constexpr (ROUTED) {
     for (uint t = 0; t < ROWS; ++t)
         if (t < count) source[t] = groups[group + 2 + t];
 } else {
-    const uint start = thread_position_in_grid.y * ROWS;
+    const uint start = TILED ? thread_position_in_grid.y * ROWS : 0;
     if constexpr (PARTIAL)
         count = min(uint(ROWS), uint(src_shape[1]) - start);
     for (uint t = 0; t < ROWS; ++t) source[t] = start + t;
@@ -39,10 +39,10 @@ for (uint start = 0; start < K; start += 32 * E) {
         bias[f] = float((up ? ub : bi)[base / 64]);
         #pragma unroll
         for (uint i = 0; i < E / 8; ++i) {
-            uint bits = (up ? uw : w)[base / 8 + i];
+            ushort2 bits = as_type<ushort2>((up ? uw : w)[base / 8 + i]);
             #pragma unroll
             for (uint j = 0; j < 8; ++j)
-                decoded[f][8 * i + j] = float((bits >> (4 * j)) & 15);
+                decoded[f][8 * i + j] = half((bits[j / 4] >> (4 * (j % 4))) & 15);
         }
     }
     #pragma unroll
@@ -54,9 +54,13 @@ for (uint start = 0; start < K; start += 32 * E) {
         for (uint i = 0; i < E; ++i)
             x[i] = float(src[row * K + col + i]);
         float total = 0;
-        #pragma unroll
-        for (uint i = 0; i < E; i += 4)
-            total += x[i] + x[i+1] + x[i+2] + x[i+3];
+        if constexpr (PRECOMPUTE) {
+            total = sums[(row * K + col) / E];
+        } else {
+            #pragma unroll
+            for (uint i = 0; i < E; i += 4)
+                total += x[i] + x[i+1] + x[i+2] + x[i+3];
+        }
         #pragma unroll
         for (uint f = 0; f < 2; ++f) {
             float prod = 0;
