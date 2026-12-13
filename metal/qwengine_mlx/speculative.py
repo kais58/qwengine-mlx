@@ -384,6 +384,7 @@ class VerifiedRow:
         patient = sampler is None and draft_width == 8 and not match
         self.recent = deque(maxlen=20 if patient else 16)
         self.retry_at = None
+        self.watch_at = None
         self.retry_delay = 0
         self.last_probe = 0
         self.draft_helped = False
@@ -474,7 +475,10 @@ class VerifiedRow:
         if not self.drafter:
             return
         if self.retry_at is not None:
-            if i + count > self.retry_at - self.tail.maxlen:
+            if (
+                self.watch_at is not None
+                or i + count > self.retry_at - self.tail.maxlen
+            ):
                 self.tail.append(self.drafter.features(count)[-self.tail.maxlen :])
             return
         part = self.drafter.features(count)
@@ -502,6 +506,18 @@ class VerifiedRow:
             if retry + 192 < limit:
                 self.retry_at = retry
                 return
+        if (
+            self.adaptive
+            and self.repetitions
+            and self.draft_helped
+            and not self.last_probe
+            and i + 96 <= limit
+        ):
+            # Too little room for the normal long-answer retry. Retain
+            # one chance to resume if the rest becomes repetitive.
+            self.watch_at = i + 32
+            self.retry_at = limit
+            return
         self.drafter = self.supplement = None
 
     def _resume(self, i):
@@ -588,6 +604,13 @@ class VerifiedRow:
     def advance(self):
         i = len(self.tokens) - self.start
         room = self.generation.max_tokens - i
+        if self.watch_at is not None and i >= self.watch_at and room >= 48:
+            # Repeated punctuation or identifiers in the last 32 tokens
+            # can signal a transition from free prose to code or a list.
+            self.watch_at = i + 8
+            if len(set(self.tokens[-32:])) <= 20:
+                self.retry_at = i + int(self.pending is not None)
+                self.watch_at = None
         if self.retry_at is not None and i >= self.retry_at:
             self._resume(i)
         if i == self.budget:

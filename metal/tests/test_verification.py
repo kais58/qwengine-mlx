@@ -760,6 +760,51 @@ class VerificationTests(unittest.TestCase):
         self.assertTrue(row.draft_helped)
         row._pause.assert_called_once_with(38)
 
+    def test_short_draft_retry_waits_for_repetition_and_drains_pending_token(self):
+        prefix = list(range(10))
+        gen = SimpleNamespace(
+            request=SimpleNamespace(
+                tokens=prefix,
+                params=GenerationParams(temperature=0, match_greedy=True),
+                text_state="text",
+            ),
+            prompt_cache=[],
+            max_tokens=384,
+            eos_token_ids=frozenset(),
+            num_computed=0,
+        )
+        drafter = Mock()
+        limits = {"MLX_MAX_OPS_PER_BUFFER": 600}
+        row = VerifiedRow(self.model, gen, None, limits, drafter, 128, 8)
+        row.tokens.extend(range(128))
+        row.draft_helped = True
+        row._pause(128)
+        self.assertEqual(row.watch_at, 160)
+
+        def issue(anchor, i):
+            drafter.features.return_value = mx.array([[i]])
+            row._capture(i, 1)
+            return mx.array(i if i < 176 else 100 + i % 13)
+
+        with (
+            patch.object(row, "_single", issue),
+            patch.object(row, "_block", return_value=[5]) as block,
+        ):
+            for _ in range(95):
+                row.advance()
+                if block.called:
+                    break
+            block.assert_called_once()
+            i, _, proposal = block.call_args.args
+            self.assertGreater(i, 176)
+            self.assertFalse(proposal)
+            self.assertEqual(row.features[:, 0].tolist(), list(range(128, i)))
+            self.assertIsNone(row.pending)
+            self.assertIsNone(row.retry_at)
+            self.assertIsNone(row.watch_at)
+            row._pause(i)
+            self.assertIsNone(row.drafter)
+
     def test_prompt_only_lookahead_stops_at_reasoning_budget(self):
         prefix = list(range(17))
         for budget in (1, 2, 7):
