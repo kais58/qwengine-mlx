@@ -1,6 +1,8 @@
 # Mac Studio checks on 13 December 2026
 
-The [latest build](RELEASE.md) reached **543 tokens/s** in matching mode and **1,291 tokens/s** with the fast override on 18 cold file edits. All files were correct. The next 18 open-ended requests omitted the override and matched the original replies at **150 tokens/s**. With a shared original file and a different instruction, the fast option reduced median whole-request time from 21.36 to 1.54 seconds.
+In the [test of new sequences](HISTORY.md), each prompt supplies a single example. All ten complete outputs matched the requested text. Fast mode reached **1,237 tokens/s** and reduced median time from 37.82 to 3.185 seconds. On the [separate sampled file edits](UPDATE.md), fast mode reached **1,313 tokens/s** and returned 39 of 40 files correctly.
+
+The [previous release](RELEASE.md) reached **543 tokens/s** in matching mode and **1,291 tokens/s** with the fast override on 18 cold file edits. All files were correct. The next 18 open-ended requests omitted the override and matched the original replies at **150 tokens/s**. With a shared original file and a different instruction, the fast option reduced median whole-request time from 21.36 to 1.54 seconds.
 
 The [full matching sweep](LIMITS.md) checked 12,881,571 positions. With perfect guesses and the tested block sizes, the best schedules reached a median **609.92 tokens/s**. Their fresh replays reached 607.92. The proof applies to the saved times.
 
