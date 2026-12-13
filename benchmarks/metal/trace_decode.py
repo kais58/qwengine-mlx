@@ -18,7 +18,9 @@ from mlx_lm.server_v2.settings import EngineConfig
 from qwengine_mlx.backend import load_engine
 from qwengine_mlx.chat import GenerationParams, QwenEngine
 from qwengine_mlx.draft import TAPS, Drafter
+from qwengine_mlx.qmv import MetalSwitch
 from qwengine_mlx.speculative import VerifiedRow
+from qwengine_mlx.verify import supports_ordered
 from suite import PROMPTS, msg
 
 
@@ -88,12 +90,33 @@ class Trace(nn.Module):
         self._recorder = recorder
         self._routes = []
 
-    def __call__(self, x, indices):
+    def instrument(self):
+        if isinstance(self.switch, MetalSwitch):
+            return TracedMetalSwitch(self)
+        return self
+
+    def observe(self, x, indices):
         if (self._recorder is None and x.shape[:2] == (1, 1)) or (
             self._recorder and self._recorder.recording
         ):
             self._routes.append(indices)
+
+    def __call__(self, x, indices):
+        self.observe(x, indices)
         return self.switch(x, indices)
+
+
+class TracedMetalSwitch(MetalSwitch):
+    """Keep the real dispatch type and share the recorder with the ordered view."""
+
+    def __init__(self, trace):
+        super().__init__(trace.switch.base)
+        self.ordered = trace.switch.ordered
+        self._trace = trace
+
+    def __call__(self, x, indices):
+        self._trace.observe(x, indices)
+        return super().__call__(x, indices)
 
 
 class Teacher:
@@ -269,7 +292,9 @@ async def collect(checkpoint, draft, dest, audit, proposals, *, match_greedy=Fal
         for layer in model.layers:
             gate = Trace(layer.mlp.switch_mlp, rec)
             gates.append(gate)
-            layer.mlp.switch_mlp = gate
+            layer.mlp.switch_mlp = gate.instrument()
+        if match_greedy and not supports_ordered(model):
+            raise ValueError("tracing requires the matching Metal verifier")
         with ExitStack() as context:
             if rec:
                 for name in ("_single", "_block"):
