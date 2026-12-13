@@ -8,8 +8,10 @@ import json
 from pathlib import Path
 import re
 from statistics import median
+import sys
 
-from restart_suite import ORDERS, digest, fingerprint, requests
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from restart_suite import ORDERS, digest, fingerprint, requests  # noqa: E402
 
 ROW = set(
     "case limit effort prompt_sha256 answer_sha256 reasoning_sha256 reasoning_chars finish prompt cached tokens us".split()
@@ -272,6 +274,30 @@ def compare(data, cases, candidate=None, *, trials=6):
     return result
 
 
+def table(result):
+    """Format the balanced comparison. Round lower bounds down for display."""
+    lines = [
+        "| Workload | Worker | Matched | Files correct | Decode tok/s | Decode gain | Total s | Wall gain | Minimum gain across orders |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for name, workload in (("file", "Cold edits"), ("new_text", "New text")):
+        for profile in ORDERS[0]:
+            r = result[name][profile]
+            exact = f"{r['exact']}/{r['count']}" if name == "file" else "—"
+            bound = Fraction(r["across_orders"]["minimum_fraction"])
+            whole, cents = divmod(bound.numerator * 100 // bound.denominator, 100)
+            gain = f"{r['gain']:.2f}×"
+            wall = f"{r['wall_gain']:.2f}×"
+            lower = f"{whole}.{cents:02d}×"
+            if profile == "original":
+                gain = wall = lower = "—"
+            lines.append(
+                f"| {workload} | {profile.title()} | {r['same']}/{r['count']} | {exact} | "
+                f"{r['median_tps']:,.2f} | {gain} | {r['median_wall']:.3f} | {wall} | {lower} |"
+            )
+    return "\n".join(lines)
+
+
 def load(paths):
     data = []
     for path in paths:
@@ -284,6 +310,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument(
+        "--table", action="store_true", help="print the Markdown summary"
+    )
     parser.add_argument(
         "--candidate", type=Path, help="also verify the tested package source"
     )
@@ -299,4 +328,6 @@ if __name__ == "__main__":
         cases,
         fingerprint(args.candidate) if args.candidate else None,
     )
-    print(json.dumps(result, indent=2, allow_nan=False))
+    print(
+        table(result) if args.table else json.dumps(result, indent=2, allow_nan=False)
+    )

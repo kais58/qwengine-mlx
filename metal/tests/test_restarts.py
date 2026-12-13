@@ -129,6 +129,17 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(cross["identical_tasks_above_10"], 16)
         self.assertEqual(cross["correct_tasks_above_10"], 16)
 
+    def test_table_separates_accuracy_and_rounds_the_strict_lower_bound_down(self):
+        self.data[0]["runs"][2]["rows"][3]["answer_sha256"] = digest("bad")
+        lines = check.table(check.compare(self.data, self.cases)).splitlines()
+        self.assertEqual(len(lines), 8)
+        self.assertTrue(
+            lines[4].startswith("| Cold edits | Fast | 107/108 | 107/108 |")
+        )
+        self.assertIn("| 10.00× |", lines[4])
+        self.assertTrue(lines[4].endswith("| 9.99× |"))
+        self.assertTrue(lines[7].startswith("| New text | Fast | 108/108 | — |"))
+
     def test_rejects_missing_or_mismatched_runs(self):
         with self.assertRaises(ValueError):
             check.compare(self.data[1:], self.cases)
