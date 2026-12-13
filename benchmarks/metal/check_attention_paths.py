@@ -18,6 +18,8 @@ from threading import local
 from types import SimpleNamespace
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 def serve(root, trace):
     from mlx_lm.models.qwen4_exp.layers import Attention, QSAIndexer
