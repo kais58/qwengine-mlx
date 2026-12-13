@@ -106,7 +106,81 @@ WIDTHS = (8, 16, 24, 32, 64, 96, 128)
 DRAFT_WIDTHS = tuple(range(2, 9))
 
 
-def measure_lookups(model, tokenizer, *, draft=False):
+def paired_order(widths, *, seed=653, pairs=6):
+    """One warm-up and balanced, alternating pairs at every width."""
+    from random import Random
+
+    random = Random(seed)
+    order = list(widths)
+    starts = {w: random.getrandbits(1) for w in order}
+    for rep in range(pairs + 1):
+        random.shuffle(order)
+        for w in order:
+            labels = ("previous", "current")
+            if (rep + starts[w]) % 2:
+                labels = labels[::-1]
+            yield rep, w, labels
+
+
+def paired_qmv(run, widths, previous, check):
+    """Change only the projection kernel, with a distinct name for each source."""
+    from functools import lru_cache
+    from hashlib import sha256
+    from importlib.resources import files
+    from unittest.mock import patch
+
+    import mlx.core as mx
+
+    from qwengine_mlx import qmv
+
+    original = qmv.kernel
+    baseline = previous.read_bytes()
+    current = files("qwengine_mlx").joinpath("verify_qmv.metal").read_bytes()
+    if baseline == current:
+        raise ValueError("identical projection kernels")
+
+    @lru_cache(None)
+    def prior(inputs, output):
+        return mx.fast.metal_kernel(
+            name="qwengine_verify_qmv_prior",
+            input_names=list(inputs),
+            output_names=[output],
+            source=baseline.decode(),
+        )
+
+    def dispatch(name, inputs, output):
+        if name == "verify_qmv":
+            return prior(inputs, output)
+        return original(name, inputs, output)
+
+    hashes = {
+        k: sha256(v).hexdigest()
+        for k, v in (("previous", baseline), ("current", current))
+    }
+    for rep, width, order in paired_order(widths):
+        counts, timings = {}, {}
+        for name in order:
+            before = prior.cache_info()
+            with patch.object(
+                qmv, "kernel", dispatch if name == "previous" else original
+            ):
+                actual, state, ns = run(width)
+            if (prior.cache_info() != before) != (name == "previous"):
+                raise ValueError("expected the previous kernel only on its own pass")
+            counts[name] = check(width, actual, state)
+            timings[name] = ns
+        if rep:
+            yield dict(
+                pair=rep,
+                width=width,
+                order=order,
+                sha256=hashes,
+                ns=timings,
+                identical_state_arrays=counts,
+            )
+
+
+def measure_lookups(model, tokenizer, *, draft=False, previous=None):
     """Score the same supplied positions starting at one saved state."""
     from random import Random
     from statistics import median
@@ -157,6 +231,16 @@ def measure_lookups(model, tokenizer, *, draft=False):
 
     reference, state, _ = run(8)
     mx.eval(reference, [c.state for c in state])
+
+    def check(width, actual, current):
+        if not mx.array_equal(actual, reference).item():
+            raise ValueError(f"Predictions changed at width {width}")
+        return check_cache(state, current)
+
+    if previous is not None:
+        for result in paired_qmv(run, widths, previous, check):
+            yield dict(offset=offset, positions=length, **result)
+        return
     order = list(widths)
     samples = {w: [] for w in order}
     counts = {}
@@ -166,9 +250,7 @@ def measure_lookups(model, tokenizer, *, draft=False):
             rng.shuffle(order)
         for width in order:
             actual, current, elapsed = run(width)
-            if not mx.array_equal(actual, reference).item():
-                raise ValueError(f"Predictions changed at width {width}")
-            arrays = check_cache(state, current)
+            arrays = check(width, actual, current)
             if not rep:
                 counts[width] = arrays
             else:
@@ -205,7 +287,14 @@ def main():
         action="store_true",
         help="Also time target verification at each neural draft width, from 2 to 8",
     )
+    parser.add_argument(
+        "--previous-qmv",
+        type=Path,
+        help="with --time or --draft-time, alternate with a trusted earlier verify_qmv.metal",
+    )
     args = parser.parse_args()
+    if args.previous_qmv and not (args.time or args.draft_time):
+        parser.error("--previous-qmv needs --time or --draft-time")
     mx.set_cache_limit(1024**3)
     mx.random.seed(526)
     model, tokenizer, _ = load_engine(args.checkpoint, "gpu")
@@ -223,7 +312,9 @@ def main():
         print(json.dumps(compare(model, offset, width, keep)), flush=True)
     for enabled, draft in ((args.time, False), (args.draft_time, True)):
         if enabled:
-            for row in measure_lookups(model, tokenizer, draft=draft):
+            for row in measure_lookups(
+                model, tokenizer, draft=draft, previous=args.previous_qmv
+            ):
                 print(json.dumps(row), flush=True)
 
 
