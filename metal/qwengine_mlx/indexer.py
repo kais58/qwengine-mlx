@@ -23,15 +23,19 @@ def block_scores(q, data, pad, length):
     )[0]
 
 
-def _prefill_scores(q, data, pad, length):
-    """Use MLX's matrix product for many queries over one sequence."""
+def _key_matrix(data, pad, length):
     blocks = length // 4
-    rows = q.shape[2]
     ends = pad[:, None] + mx.arange(3, blocks * 4, 4)
     keys = mx.take_along_axis(
         data[:, 0], mx.minimum(ends, length - 1)[..., None], axis=1
     )
-    scores = q @ keys[:, None].astype(mx.float32).swapaxes(-1, -2)
+    return keys[:, None].astype(mx.float32).swapaxes(-1, -2)
+
+
+def _pool_queries(q, keys, pad, length):
+    blocks = keys.shape[-1]
+    rows = q.shape[2]
+    scores = q @ keys
     return kernel("qsa_pool", ("raw", "pad", "length"), "out")(
         inputs=[scores, pad, length],
         grid=(blocks, rows, 1),
@@ -39,6 +43,11 @@ def _prefill_scores(q, data, pad, length):
         output_shapes=[(1, rows, blocks)],
         output_dtypes=[mx.float32],
     )[0]
+
+
+def _prefill_scores(q, data, pad, length):
+    """Use MLX's matrix product for many queries over one sequence."""
+    return _pool_queries(q, _key_matrix(data, pad, length), pad, length)
 
 
 def _top_blocks(scores):
@@ -70,8 +79,11 @@ def _top_blocks(scores):
 
 
 def selected_positions(scores, pad, length):
-    top = _top_blocks(scores)
-    batch, rows, _ = scores.shape
+    return _positions(_top_blocks(scores), pad, length)
+
+
+def _positions(top, pad, length):
+    batch, rows, _ = top.shape
     return kernel("qsa_positions", ("top", "pad", "length"), ("tok", "valid"))(
         inputs=[top, pad, length],
         grid=(2052, batch, rows),
@@ -79,6 +91,34 @@ def selected_positions(scores, pad, length):
         output_shapes=[(batch, rows, 2052)] * 2,
         output_dtypes=[mx.int32, mx.bool_],
     )
+
+
+# Above 256 MiB of raw score planes the M4 can benefit from recycling
+# the scratch storage in stages (upstream 9de5e1e). Keep MLX's matrix
+# operation and all four FP32 heads, with the full block axis in each tile.
+_PREFILL_TILE = 256
+
+
+def _large_prefill(q, data, pad, length, tile):
+    keys = _key_matrix(data, pad, length)
+    rows = q.shape[2]
+    top = []
+    for i in range(0, rows, tile):
+        stop = min(i + tile, rows)
+        # The causal boundary belongs to the last query of this tile.
+        # Keep the original full length when expanding and clamping IDs.
+        scores = _pool_queries(q[:, :, i:stop], keys, pad, length - rows + stop)
+        top.append(_top_blocks(scores))
+        del scores
+        if stop < rows:
+            # Keeping separate lazy graphs or using async_eval retains
+            # nearly all the score buffers until the query finishes.
+            mx.eval(top[-1])
+    return _positions(mx.concatenate(top, axis=1), pad, length)
+
+
+def _stage_scores(rows, blocks):
+    return rows % 256 == 0 and rows * blocks > 16 * 1024**2
 
 
 class MetalIndexer(nn.Module):
@@ -154,6 +194,8 @@ class MetalIndexer(nn.Module):
         q = layer.rope(q.transpose(0, 2, 1, 3), offset=offset).astype(mx.float32)
         if pad is None:
             pad = mx.zeros((batch,), mx.int32)
+        if prefill and _PREFILL_TILE and _stage_scores(rows, blocks):
+            return _large_prefill(q, cache.values, pad, raw.shape[1], _PREFILL_TILE)
         score = _prefill_scores if prefill else block_scores
         scores = score(q, cache.values, pad, raw.shape[1])
         return selected_positions(scores, pad, raw.shape[1])

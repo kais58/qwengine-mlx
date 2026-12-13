@@ -10,7 +10,9 @@ from mlx_lm.models.qwen4_exp.layers import QSAIndexer
 from qwengine_mlx.ordered import ordered
 from qwengine_mlx.indexer import (
     MetalIndexer,
+    _large_prefill,
     _prefill_scores,
+    _stage_scores,
     _top_blocks,
     block_scores,
     selected_positions,
@@ -36,6 +38,23 @@ class IndexerTests(unittest.TestCase):
             self.assertTrue(
                 mx.array_equal(_prefill_scores(q, data, pad, n), expected).item()
             )
+
+    def test_large_prefill_reuses_score_planes_without_shifting_masks(self):
+        self.assertFalse(_stage_scores(1024, 16384))
+        self.assertTrue(_stage_scores(1024, 16385))
+        self.assertFalse(_stage_scores(1023, 32768))
+        self.assertTrue(_stage_scores(768, 32768))
+        mx.random.seed(116)
+        # Use a smaller number of key blocks to cover a short final tile
+        # and a nonzero left pad without requiring the Studio's memory.
+        for rows, n, tile in ((768, 16417, 512), (1024, 21103, 256)):
+            q = mx.random.normal((1, 4, rows, 128))
+            data = mx.random.normal((1, 1, n + 17, 128)).astype(mx.bfloat16)
+            pad = mx.array([23])
+            ref = selected_positions(_prefill_scores(q, data, pad, n), pad, n)
+            out = _large_prefill(q, data, pad, n, tile)
+            for a, b in zip(ref, out, strict=True):
+                self.assertTrue(mx.array_equal(a, b).item())
 
     def test_partial_merges_preserve_score_ties_and_masked_entries(self):
         mx.random.seed(932)
