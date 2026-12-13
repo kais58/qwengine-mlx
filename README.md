@@ -51,15 +51,15 @@ While a long prompt is being read, one unrelated cached request can take a turn 
 
 ## Faster generation on a 64 GB M4 Max
 
-For ordinary generation with the M4 Max kernels, add `--ple gpu`. To use the combined profile tested on file edits and open-ended generation, run one of these commands.
+For ordinary generation with the M4 Max kernels, add `--ple gpu`. To start with the matching profile used on the Mac Studio, run one of these commands.
 
 ```bash
 .venv/bin/qwengine-serve --port 8080 --ple gpu --max-running 1 \
   --prompt-cache-entries 32 --prompt-cache-mib 16384 \
-  --prompt-lookup 768 --dflash
+  --prompt-lookup 768 --dflash --match-greedy
 
 .venv/bin/qwengine-cli --ple gpu --greedy --stats --max-new 512 \
-  --prompt-lookup 768 --dflash --prompt "Write a Python LRU cache with expiry."
+  --prompt-lookup 768 --dflash --match-greedy --prompt "Write a Python LRU cache with expiry."
 ```
 
 - **Editing an existing file.** Use `--prompt-lookup` alone for a smaller memory footprint. It proposes continuations from the current prompt, recognizes identifier changes and can learn repeated substitutions. After a rejected copy the worker tries shorter blocks to avoid wasting work on nearby changes. Put a shared document before the question to let the server reuse more of its prefill. The default maximum block is 768 rows. Try `--prompt-lookup 384` for shorter pauses between bursts of streamed text.
@@ -67,12 +67,14 @@ For ordinary generation with the M4 Max kernels, add `--ple gpu`. To use the com
 - **Matching greedy answers.** Use `--match-greedy` or send `"match_greedy":true` with `"temperature":0`. On the supported M4 Max this keeps single-token reduction order, including BF16 ties. It checks up to eight neural rows according to draft confidence. For a copy from the prompt it can check up to 128 rows, tiling wide projections in groups of four and keeping the same arithmetic for each token. Other devices and non-greedy requests use the ordinary decoder in this mode. Compare from the same prompt state. Reusing a different checkpoint can change the result.
 - **Disabling speculation.** Omit both proposal options, or send `"speculative":false` in a chat request to bypass speculative decoding on a running server. Checking several positions together changes floating-point rounding and can change an entire answer. The switch selects the ordinary decoder and still permits reuse of shared prompt states.
 
-For a server that matches greedy generation by default, add `--match-greedy` to the combined launch command above. Clients can opt into larger verification blocks for one file rewrite by sending `"match_greedy":false`. Subsequent requests without this field use the server default. In the OpenAI Python client, pass the field in `extra_body`.
+The commands above enable matching. For one fast rewrite, send `"match_greedy":false` with `"temperature":0`. Leave out `match_greedy` on the next request to use the server default again. For independent edits to the same file, keep the file first and vary only the instruction at the end. With the OpenAI Python client, pass the override in `extra_body`.
 
 ```python
+file_prompt = f"Here is the original file.\n\n```python\n{source}\n```\n\n"
+edit = "Rename row_ids to ngram_rows and return only the complete updated file."
 response = client.chat.completions.create(
     model="qwen4",
-    messages=[{"role": "user", "content": f"Rename row_ids to ngram_rows and return the whole file.\n\n{source}"}],
+    messages=[{"role": "user", "content": file_prompt + edit}],
     temperature=0,
     max_tokens=4096,
     extra_body={"match_greedy": False},
