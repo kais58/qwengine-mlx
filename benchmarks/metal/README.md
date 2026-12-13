@@ -140,7 +140,14 @@ Repeat the first command with the same work directory until the table is complet
 
 The sweep covers each legal start and width through 128 on the six 384-token traces. It keeps the forced thinking delimiter separate. Within each offset the candidate widths run in a deterministic shuffle against independent copies of the same prefix. A final ordinary step advances the prefix. Cloning, prompt processing and forecasting are outside each measurement. The verifier checks every returned token against ordinary generation. The selected schedules then run without cloning three times apiece. A minimum for this table is exact under these conditions. Frequency changes, contention and different algorithms can give different times.
 
-The final check recomputes shortest paths in the opposite direction. It then makes the fastest measured block of each width available anywhere, removes the forced delimiter and allows the first event to carry up to 128 free tokens. A block can return any shorter prefix at no penalty, even when this means scoring past the end. It counts 383 tokens for streaming, even when several were already delivered in the first event. The calculation uses integer nanoseconds and exact fractions to compare against ten times the original median. With 128 free tokens, it also finds how many nanoseconds each operation would have to save for 10× to become possible. This bounds serial combinations of the measurements. Pipelining, new kernels and work moved before the first event can alter that bound.
+[Replay the selected paths](results/2026-12-13-studio/LIMITS.md#does-copying-the-state-change-the-result) with and without copying state. Run the current driver with the same engine code as the sweep. The second command checks saved results without MLX.
+
+```bash
+.venv/bin/python "$b/replay_wide.py" --measure "$CHECKPOINT" --pair wide.json.gz warm.json.gz
+python3 -IS "$b/replay_wide.py" --pair wide.json.gz warm.json.gz
+```
+
+The final check in the sweep recomputes shortest paths in the opposite direction. It then makes the fastest measured block of each width available anywhere, removes the forced delimiter and allows the first event to carry up to 128 free tokens. A block can return any shorter prefix at no penalty, even when this means scoring past the end. It counts 383 tokens for streaming, even when several were already delivered in the first event. The calculation uses integer nanoseconds and exact fractions to compare against ten times the original median. With 128 free tokens, it also finds how many nanoseconds each operation would have to save for 10× to become possible. This bounds serial combinations of the measurements. Pipelining, new kernels and work moved before the first event can alter that bound.
 
 ## Greedy comparisons
 

@@ -67,9 +67,23 @@ For each output length `w`, let `C(w)` be the minimum recorded time over every w
 
 The best individual ratio came from **128 positions in 199,719,792 ns**, or **640.8979 positions/s**, on `json_off` at offset 55. The [checker](../../check_serial_limit.py) compares every other ratio with that one by integer multiplication. A sequence of blocks cannot exceed the best individual ratio because both time and emitted lengths add. Free discards can only reduce the emitted length. Even this simple bound gives `640.8979 × 383 / 256 = 958.84` tokens/s with 128 free. The exact minimum in the last row uses output widths `2 × 128`.
 
+### Does copying the state change the result?
+
+We [ran each chosen schedule again](../../replay_wide.py) in six pairs. One run carried the model state forward. The other copied it and waited for that copy before timing each step. We alternated the order. Each of the 216 passes checked all 384 token IDs against ordinary decoding. The [12,528 extra step times](warm-steps.json.gz) include steady runs of the same operation. Short blocks in particular ran faster in sequence than their isolated table entries.
+
+| Forecasts | Direct steps | Direct elapsed | Steps after copy | Elapsed including copies |
+| --- | ---: | ---: | ---: | ---: |
+| Perfect through 128 | 608.47 | 608.45 | 610.09 | 606.09 |
+| Perfect through eight | 306.25 | 306.23 | 307.81 | 301.63 |
+| Recorded forecasts | 215.87 | 215.84 | 219.00 | 212.94 |
+
+Each rate counts 384 tokens. For each case and mode we use the median of six whole-pass times or six sums of step times. The table gives the median rate across the six cases. Elapsed time includes loop overhead. All runs start after reading the prompt.
+
+Adding all those step prices to the reusable set raises its maximum with eight free tokens from 651.58 to **651.95 tokens/s**. The maximum with 128 free stays at **958.84**, and 148 is still the smallest free prefix that permits 10×. These checks cover serial operation prices. They do not constrain a pipeline of overlapping calls.
+
 ### What would have to change?
 
-At 10× the 383-token streaming budget is **374.266987 ms**. In separate calculations the checker varies just one allowance at a time.
+For the original isolated table, at 10× the 383-token streaming budget is **374.266987 ms**. In separate calculations the checker varies just one allowance at a time.
 
 * Giving away **147 tokens** leaves a minimum of 376.848083 ms. At 148 free tokens this drops to 370.834542 ms. Thus 148 is the first feasible initial burst under reusable costs. Moving work earlier can increase the wait for the first event.
 * With 128 tokens free, even a **uniform saving of 9,506,769 ns** on every further block still requires 374,267,136 ns in total. A saving of **9,506,770 ns per block** permits 374,266,880 ns. At that threshold the cheapest schedule takes 256 single-token steps. Each price drops with the saving. Testing both sides of the threshold proves the minimum for this allowance.
@@ -78,12 +92,13 @@ These thresholds measure the margin in the table. They do not predict what a new
 
 ## Recheck the result
 
-The first command after setting the paths checks the full-width schedules and fastest combination with standard Python. The other two checks also use NumPy. To also compare the measured code with a clean copy, extract the pinned engine and measurement files from Git. The archive avoids changing the active checkout.
+The first two checks use standard Python for the full-width schedules and fastest combinations before and after the replays. The other two checks also use NumPy. To also compare the measured code with a clean copy, extract the pinned engine and measurement files from Git. The archive avoids changing the active checkout.
 
 ```bash
 b=benchmarks/metal
 r="$b/results/2026-12-13-studio"
 python3 -IS "$b/check_ceiling.py" "$r/wide-steps.json.gz"
+python3 -IS "$b/replay_wide.py" --pair "$r/wide-steps.json.gz" "$r/warm-steps.json.gz"
 python3 "$b/verify_wide.py" "$r/wide-steps.json.gz"
 source_dir=$(mktemp -d)
 git archive 75e9541 metal/qwengine_mlx "$b/verify_wide.py" \
