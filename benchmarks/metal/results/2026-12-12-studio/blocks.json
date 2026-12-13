@@ -1,0 +1,98 @@
+[
+  {
+    "offset": 61,
+    "width": 8,
+    "keep": 8,
+    "logits": 1986560,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 384,
+    "width": 8,
+    "keep": 8,
+    "logits": 1986560,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 511,
+    "width": 3,
+    "keep": 3,
+    "logits": 744960,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 1022,
+    "width": 7,
+    "keep": 7,
+    "logits": 1738240,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 2046,
+    "width": 8,
+    "keep": 8,
+    "logits": 1986560,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 2600,
+    "width": 8,
+    "keep": 8,
+    "logits": 1986560,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 61,
+    "width": 8,
+    "keep": 1,
+    "logits": 248320,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 384,
+    "width": 8,
+    "keep": 4,
+    "logits": 993280,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 511,
+    "width": 3,
+    "keep": 2,
+    "logits": 496640,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 1022,
+    "width": 7,
+    "keep": 3,
+    "logits": 744960,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 2046,
+    "width": 8,
+    "keep": 5,
+    "logits": 1241600,
+    "different": 0,
+    "identical_state_arrays": 102
+  },
+  {
+    "offset": 2600,
+    "width": 8,
+    "keep": 7,
+    "logits": 1738240,
+    "different": 0,
+    "identical_state_arrays": 102
+  }
+]

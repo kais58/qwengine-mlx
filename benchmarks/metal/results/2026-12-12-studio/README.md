@@ -34,13 +34,20 @@ The [performance limits and certificates](LIMITS.md) explain exactly what the da
 
 This checkpoint includes upstream work through [1aa5bbd](https://github.com/totally-tim/qwengine-dual-sparks/commit/1aa5bbd). Experiments with [3f582f4](https://github.com/totally-tim/qwengine-dual-sparks/commit/3f582f4), which skips masked vocabulary tiles, are separate from these timings.
 
+## Mac Studio service
+
+The [live comparison](EXPERIMENTS.md#check-through-the-usual-service) used [f10798b](https://github.com/kais58/qwengine-mlx/commit/f10798b) and matching greedy answers by default. Send `"temperature":0,"match_greedy":false` in one request to enable long copies for that request. The 3,045-token update took **35.60 s before**, **12.46 s with matching** and **4.17 s with the override**. The following two requests both returned to the original greedy answers.
+
 ## Verify the paired data
+
+See the [full experiments](EXPERIMENTS.md) for per-file rates, adaptive verification, rejected alternatives, tools, sampling, [upstream changes](EXPERIMENTS.md#changes-taken-from-upstream) and [reproduction commands](EXPERIMENTS.md#reproducing-or-checking-the-results). The [offline verifier](verify_results.py) rechecks the tables, tool calls, token accounting and both types of bounds.
 
 From a full clone, point `CHECKPOINT` at the pinned local model directory. Omit `--check-edits` to compare the captured streams without the tokenizer.
 
 ```bash
 b=benchmarks/metal
 r="$b/results/2026-12-12-studio"
+.venv/bin/python "$r/verify_results.py" --check-edits "$CHECKPOINT"
 .venv/bin/python "$b/compare_speed.py" --require-checked \
   --before "$r/before.jsonl.gz" "$r/edits-before.jsonl.gz" \
   --after "$r/verified.jsonl.gz" "$r/edits-verified.jsonl.gz" \
