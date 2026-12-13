@@ -95,6 +95,8 @@ We collected the [six traces](release-routes.npz) again on the new build. The [a
 
 Wider copies changed some of the work. The new trace used 1,169 target passes, scored 2,776 rows and discarded 472, compared with 1,171 passes, 2,717 rows and 413 discards before. Counting the actual rejected rows too, the [weight-read calculation](../2026-12-12-studio/LIMITS.md#count-weights-once-per-target-pass) gives 2,664,992,758,016 target bytes for this schedule. At 546 GB/s with no cache credit that allows at most 472.04 pooled tokens/s. Changing the schedule, cache allowance or predictor changes this result.
 
+The [matching sweep](LIMITS.md) prices every legal block through 128 on these six answers and checks the minimum total time of each schedule. It also evaluates how much a larger first event can change the streaming rate.
+
 ## Reproduction
 
 To repeat the route audit, use the [same draft and target](../2026-12-12-studio/EXPERIMENTS.md#how-to-read-the-numbers) and a new output directory. The script scores every generated position again and compares it with the chosen token. Run this on an idle worker.

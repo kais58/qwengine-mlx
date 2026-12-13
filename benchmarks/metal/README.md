@@ -127,7 +127,7 @@ See [the measured times and costs for the older client](results/2026-12-13-studi
 
 ## Timing every eligible matching block
 
-On an idle Studio with the pinned checkpoint, use the following commands.
+For the [saved schedules and proof](results/2026-12-13-studio/LIMITS.md), the independent checker only needs Python. To repeat the GPU measurements on an idle Studio with the pinned checkpoint, use the following commands.
 
 ```bash
 b=benchmarks/metal

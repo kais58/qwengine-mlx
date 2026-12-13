@@ -2,6 +2,8 @@
 
 **The measurements cannot establish a universal tokens/s limit.** The [paired benchmark](README.md) covers one Q4 model and the implementation at [ba3bdbb](https://github.com/kais58/qwengine-mlx/commit/ba3bdbb912e0cd3b8972759467163aad3e97c66d). We can prove an exact minimum for two specific problems. One counts required weight reads on recorded model routes. The other chooses among measured GPU operations. Different predictors, weight formats, caching, fusion or work done before the first event can escape either model.
 
+The [next sweep](../2026-12-13-studio/LIMITS.md) checks every eligible width through 128 on a newer matching verifier. It includes measured times, lower bounds, attaining schedules and replays.
+
 The open-ended target is **1,023.33 tokens/s**. Under the bandwidth and cache assumptions below, the recorded matching forecasts allow at most 840.50 tokens/s at 546 GB/s with no cache credit and a free draft. A hypothetical perfect eight-row predictor would allow up to 1,219.19. That difference is one reason the proof cannot rule out a future 10× result.
 
 Each profile uses six 384-token traces, one per combination of task and reasoning effort. HTTP medians in the main report use three repetitions per combination. All rates in the tables below use tokens/s unless labeled otherwise.

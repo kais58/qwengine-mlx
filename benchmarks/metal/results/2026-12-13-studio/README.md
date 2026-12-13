@@ -2,6 +2,8 @@
 
 The [latest build](RELEASE.md) reached **543 tokens/s** in matching mode and **1,291 tokens/s** with the fast override on 18 cold file edits. All files were correct. The next 18 open-ended requests omitted the override and matched the original replies at **150 tokens/s**. With a shared original file and a different instruction, the fast option reduced median whole-request time from 21.36 to 1.54 seconds.
 
+The [full matching sweep](LIMITS.md) checked 12,881,571 positions. With perfect guesses and the tested block sizes, the best schedules reached a median **609.92 tokens/s**. Their fresh replays reached 607.92. The proof applies to the saved times.
+
 The [service check](RELEASE.md#through-the-normal-service) confirmed that the override affects one request. The [forced token test](FORCED.md) applies the upstream change `ce2e042` to the optional schema endpoint. All 98 requests matched in each of four runs.
 
 The [previous matching kernels](TUNING.md) reached **514 tokens/s** on 18 cold file edits and 530 on eight independent follow-ups. The fast override repeated at **1,288 tokens/s** on cold edits. The following 18 open-ended responses matched the originals at **148 tokens/s**.
