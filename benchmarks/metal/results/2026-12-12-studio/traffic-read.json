@@ -1,0 +1,39 @@
+{
+  "routes_sha256": "bd9da8d6de203e9ee3d1f57be52e20f0f8c55775170387fe63395d3ca9865acc",
+  "certificate_sha256": "490639f012f3e7a4199353e3c8f0c757eb0c90e1ababe5e9dab983a60f7a1eae",
+  "measurements": {
+    "serial": {
+      "passes": 2304,
+      "bytes": 4461943652352,
+      "seconds": [
+        8.54261550004594,
+        8.542712124995887,
+        8.567562332958914
+      ],
+      "median_GB_s": 522.3099628157197,
+      "median_synthetic_rows_s": 269.7035749640351
+    },
+    "recorded": {
+      "passes": 944,
+      "bytes": 2496002207744,
+      "seconds": [
+        4.819736458011903,
+        4.8169492919696495,
+        4.824425750062801
+      ],
+      "median_GB_s": 517.8710972038455,
+      "median_synthetic_rows_s": 478.0344361298084
+    },
+    "oracle": {
+      "passes": 679,
+      "bytes": 1718369558272,
+      "seconds": [
+        3.3427658330183476,
+        3.3288985000690445,
+        3.3139541669515893
+      ],
+      "median_GB_s": 516.1976426245377,
+      "median_synthetic_rows_s": 692.1208321467935
+    }
+  }
+}

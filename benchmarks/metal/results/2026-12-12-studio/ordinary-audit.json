@@ -1,0 +1,128 @@
+[
+  {
+    "case": "code_off",
+    "text_sha256": "e78539f5616108ec0b6f9cbb549c7002dff26e83b35969e679878d9b30961f82",
+    "reasoning_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "finish": "length",
+    "completion_tokens": 384,
+    "prompt_tokens": 49,
+    "rounds": 384,
+    "rows": 384,
+    "lookups": [],
+    "draft_weights": null
+  },
+  {
+    "case": "prose_off",
+    "text_sha256": "b74dee4f6a1b49d7cf9a117a80bc8416710351bbb790f7bb9ac434328e057df7",
+    "reasoning_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "finish": "length",
+    "completion_tokens": 384,
+    "prompt_tokens": 50,
+    "rounds": 384,
+    "rows": 384,
+    "lookups": [],
+    "draft_weights": null
+  },
+  {
+    "case": "json_off",
+    "text_sha256": "a4abd68335db2b4b0122234f61681fb0bf9509a14a764fcaf7bb7e20fa5bbcef",
+    "reasoning_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "finish": "length",
+    "completion_tokens": 384,
+    "prompt_tokens": 56,
+    "rounds": 384,
+    "rows": 384,
+    "lookups": [],
+    "draft_weights": null
+  },
+  {
+    "case": "code_high",
+    "text_sha256": "fc1c6288a46224e3dcffc6c72298fd23f0179de243a34223798a3a1d4ddeeea1",
+    "reasoning_sha256": "1858bab2199e848111070dd19a02d53f0e3b626ee587d7b7446e0cda76086ed9",
+    "finish": "length",
+    "completion_tokens": 384,
+    "prompt_tokens": 48,
+    "rounds": 384,
+    "rows": 384,
+    "lookups": [],
+    "draft_weights": null
+  },
+  {
+    "case": "prose_high",
+    "text_sha256": "5dd8f4a46985e8b64649ddd9232bf7915acb05d35f3965c5ce09934acbbcc2e3",
+    "reasoning_sha256": "0a1848db12e0847136c0974266cbd79dda8ec273c341a948c61718894aa225fd",
+    "finish": "length",
+    "completion_tokens": 384,
+    "prompt_tokens": 49,
+    "rounds": 384,
+    "rows": 384,
+    "lookups": [],
+    "draft_weights": null
+  },
+  {
+    "case": "json_high",
+    "text_sha256": "8ea6042be2210a04662bb27021fe023e0eb3c844533767f201ce17a877321073",
+    "reasoning_sha256": "e74896204b3306fa8ac571eb18b071b2cd4673102a68c6fc292aadf5ac4a73dd",
+    "finish": "length",
+    "completion_tokens": 384,
+    "prompt_tokens": 55,
+    "rounds": 384,
+    "rows": 384,
+    "lookups": [],
+    "draft_weights": null
+  },
+  {
+    "audit": "code_off",
+    "tokens": 384,
+    "identical": 384,
+    "ties": 0,
+    "max_gap": 0,
+    "max_better": 0,
+    "differences": []
+  },
+  {
+    "audit": "prose_off",
+    "tokens": 384,
+    "identical": 384,
+    "ties": 0,
+    "max_gap": 0,
+    "max_better": 0,
+    "differences": []
+  },
+  {
+    "audit": "json_off",
+    "tokens": 384,
+    "identical": 384,
+    "ties": 0,
+    "max_gap": 0,
+    "max_better": 0,
+    "differences": []
+  },
+  {
+    "audit": "code_high",
+    "tokens": 384,
+    "identical": 384,
+    "ties": 0,
+    "max_gap": 0,
+    "max_better": 0,
+    "differences": []
+  },
+  {
+    "audit": "prose_high",
+    "tokens": 384,
+    "identical": 384,
+    "ties": 0,
+    "max_gap": 0,
+    "max_better": 0,
+    "differences": []
+  },
+  {
+    "audit": "json_high",
+    "tokens": 384,
+    "identical": 384,
+    "ties": 0,
+    "max_gap": 0,
+    "max_better": 0,
+    "differences": []
+  }
+]

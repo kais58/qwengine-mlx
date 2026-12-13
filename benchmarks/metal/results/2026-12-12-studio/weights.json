@@ -1,0 +1,17 @@
+{
+  "dense": {
+    "hyper_connection": 193904640,
+    "linear_attn": 570420480,
+    "lm_head": 286064640,
+    "ple": 11911168,
+    "router": 83886080,
+    "self_attn": 153364480,
+    "shared_expert": 70824960
+  },
+  "excluded": {
+    "indexer": 7377920,
+    "lookup_one_row": 2304
+  },
+  "expert": 1769472,
+  "one_row": 1936607488
+}
