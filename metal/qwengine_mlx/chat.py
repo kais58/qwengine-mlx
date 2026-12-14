@@ -6,13 +6,13 @@ from copy import copy
 import fastapi
 import mlx.core as mx
 import pydantic
-from mlx_lm.models.cache import ArraysCache
+from mlx_lm.models.cache import ArraysCache, BatchKVCache
 from mlx_lm.server_v2 import settings
 from mlx_lm.server_v2.api import app
 from mlx_lm.server_v2.api.openai import route, schema
 from mlx_lm.server_v2.engine.core import Engine
 
-from .options import decode_buffers
+from .options import batch_buffers, decode_buffers
 from .prefix_cache import RecurrentPromptTrie, allow_cached_turn, learn_branches
 from .reasoning import thinking_limit, thinking_processor
 from .tool_calls import ToolReply, tool_tokenizer
@@ -108,6 +108,7 @@ class QwenEngine(Engine):
         self._cache_chat_history = cache_chat_history
         self._budget_tokenizer = tokenizer
         self._decode_buffers = decode_buffers(gpu_ple, config.decode_concurrency)
+        self._batch_buffers = batch_buffers(gpu_ple, config.decode_concurrency)
 
     async def start(self):
         await super().start()
@@ -144,6 +145,26 @@ class QwenEngine(Engine):
                     return decode()
 
             decoding.decode = decode_with_buffers
+        elif self._batch_buffers:
+            decode = decoding.decode
+
+            def decode_batch():
+                rows = decoding._generations
+                if len(rows) < 2 or mx.config.get("MLX_MAX_MB_PER_BUFFER", 50) != 50:
+                    return decode()
+                # A merged KV cache pads each row to the longest history.
+                # Stay inside the tested 128K total, allowing one partially
+                # filled 256-token page per row.
+                limit = 131_072 // len(rows) + BatchKVCache.step
+                if any(
+                    len(r.request.tokens) + r.num_generated > limit
+                    for r in rows.values()
+                ):
+                    return decode()
+                with mx.config.scoped_update(**self._batch_buffers):
+                    return decode()
+
+            decoding.decode = decode_batch
         # Attach the thinking budget at row admission so it is per request.
         add = decoding.add
 

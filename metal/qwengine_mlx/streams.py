@@ -24,8 +24,9 @@ def inject_norm(h, x, gate, weight):
 class MetalStreams(Qwen4ExpModel):
     """Keep the two views local to this call, including during verification."""
 
-    def __init__(self, body):
+    def __init__(self, body, *, submit_layers=False):
         nn.Module.__init__(self)
+        self.submit_layers = submit_layers
         self.layers = body.layers
         self.hc = body.hc
         self.embed_tokens = body.embed_tokens
@@ -45,6 +46,16 @@ class MetalStreams(Qwen4ExpModel):
         ):
             return super().__call__(ids, cache, input_embeddings)
 
+        # Short forwards spend a large fraction of the step building the
+        # graph. Queue one expert result at a time so the GPU can start on
+        # the first layer while Python is still building the next. A wide
+        # prefill or a merged batch gets little from the extra submissions.
+        submit = (
+            self.submit_layers
+            and not self.training
+            and ids.shape[0] == 1
+            and ids.shape[1] <= 128
+        )
         h = self.embed_tokens(ids)
         mask = create_attention_mask(h, cache=cache[self.first_attention][0])
         conv_mask = create_ssm_mask(h, cache=cache[self.first_linear])
@@ -63,6 +74,8 @@ class MetalStreams(Qwen4ExpModel):
             h, normed = inject_norm(h, x, gate, mix.hc_norm.weight)
             x, gate = mix(h, normed)
             x = layer.mlp(x)
+            if submit:
+                mx.async_eval(x)
             # PLE changes the raw stream before the next normalization.
             if i + 1 < len(self.layers):
                 following = self.layers[i + 1]

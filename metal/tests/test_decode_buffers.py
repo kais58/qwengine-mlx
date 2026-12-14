@@ -64,8 +64,79 @@ class BufferTests(unittest.IsolatedAsyncioTestCase):
                 engine = QwenEngine(None, None, config=config, gpu_ple=True)
                 self.assertEqual(engine._decode_buffers, {mb: 1024})
 
+    @unittest.skipUnless(hasattr(mx, "config"), "requires scoped MLX configuration")
+    async def test_batch_tracks_active_rows_and_restores_even_on_error(self):
+        ops = "MLX_MAX_OPS_PER_BUFFER"
+        mb = "MLX_MAX_MB_PER_BUFFER"
+
+        def limits():
+            return mx.config.get(ops, -1), mx.config.get(mb, -1)
+
+        fail = False
+
+        def decode():
+            if fail:
+                self.assertEqual(limits(), (73, 512))
+                raise ValueError("decode failed")
+            return limits()
+
+        with (
+            patch.object(Engine, "__init__", return_value=None),
+            patch.object(Engine, "start", new_callable=AsyncMock),
+            patch.object(
+                mx, "device_info", return_value={"device_name": "Apple M4 Max"}
+            ),
+            patch.dict(os.environ, clear=True),
+            mx.config.scoped_update(**{ops: 73, mb: 50}),
+        ):
+            config = SimpleNamespace(decode_concurrency=32)
+            engine = QwenEngine(None, None, config=config, gpu_ple=True)
+            a = SimpleNamespace(
+                request=SimpleNamespace(tokens=range(65_536)), num_generated=256
+            )
+            b = SimpleNamespace(
+                request=SimpleNamespace(tokens=range(1)), num_generated=0
+            )
+            rows = {0: a}
+            decoding = SimpleNamespace(
+                decode=decode, add=lambda *args, **kwargs: None, _generations=rows
+            )
+            engine._worker = SimpleNamespace(_decoding=decoding)
+            await engine.start()
+            self.assertEqual(decoding.decode(), (73, 50))
+            rows[1] = b
+            self.assertEqual(decoding.decode(), (73, 512))
+            self.assertEqual(limits(), (73, 50))
+            with mx.config.scoped_update(**{mb: 819}):
+                self.assertEqual(decoding.decode(), (73, 819))
+            a.num_generated += 1
+            self.assertEqual(decoding.decode(), (73, 50))
+            a.num_generated = 0
+            rows[2] = b
+            self.assertEqual(decoding.decode(), (73, 50))
+            del rows[2]
+            fail = True
+            with self.assertRaises(ValueError):
+                decoding.decode()
+            self.assertEqual(limits(), (73, 50))
+            with patch.dict(os.environ, {mb: "50"}):
+                self.assertFalse(
+                    QwenEngine(None, None, config=config, gpu_ple=True)._batch_buffers
+                )
+            with mx.config.scoped_update(**{mb: 768}):
+                self.assertFalse(
+                    QwenEngine(None, None, config=config, gpu_ple=True)._batch_buffers
+                )
+            for count in (1, 33):
+                config.decode_concurrency = count
+                self.assertFalse(
+                    QwenEngine(None, None, config=config, gpu_ple=True)._batch_buffers
+                )
+
     def test_other_profiles_keep_mlx_defaults(self):
         for name, rows, gpu in (
+            ("Apple M4", 4, True),
+            ("Apple M4 Max", 4, False),
             ("Apple M4", 1, True),
             ("Apple M4 Max", 4, True),
             ("Apple M4 Max", 1, False),
@@ -82,3 +153,5 @@ class BufferTests(unittest.IsolatedAsyncioTestCase):
                     gpu_ple=gpu,
                 )
                 self.assertEqual(engine._decode_buffers, {})
+                if not gpu or name != "Apple M4 Max":
+                    self.assertEqual(engine._batch_buffers, {})
