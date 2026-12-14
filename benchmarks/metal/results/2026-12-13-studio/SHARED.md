@@ -96,3 +96,37 @@ python3 -IS benchmarks/metal/check_gate_streams.py --candidate "$base/metal" \
 .venv/bin/python benchmarks/metal/check_gate_streams.py --candidate "$base/metal" \
   --checkpoint "$CHECKPOINT" --draft "$DRAFT" --trial 1 --output pair-1.jsonl
 ```
+
+## Two more ways to save GPU work
+
+We also inspected two proposed changes outside the merged mlx-serve code. [PR 1710](https://github.com/ddalcu/mlx-serve/pull/1710) reuses a prepared activation across projections with the same input. [PR 1697](https://github.com/ddalcu/mlx-serve/pull/1697) schedules a gated shared expert alongside the routed experts. We tested both ideas in the [Mac ordered projection](../../expert_nine.py) on the updated engine.
+
+**Reuse** keeps only the most recent activation and its affine sums. It requires the identical input array object within a single forward and clears that reference afterward. The worker already precomputes these sums for 16 or more positions. **Skipped sums** counts avoided computations per forward. Shorter blocks compute the sum inside the projection.
+
+**Nine** adds tiles for the common expert to the same two GPU launches used for the selected experts. There are still eight choices per token. The extra tiles read the shared weights from the original arrays and write their results after the eight routed slots. This avoids copying weights into a larger bank. The output gate and the combination of weights use the original arithmetic. **Both** enables the two experiments together.
+
+The [test](../../check_expert_nine.py) first compares the outputs of all 40 feed-forward layers for random BF16 inputs. A change in any bit disqualifies the combined kernel at that width. For each eligible method it then verifies whole blocks following an identical 4,101-token prefix. Every pass compares all vocabulary scores and 102 active state arrays as bytes with the original. The clock includes normalized argmax and full acceptance. It excludes cloning and predicting the guesses. Width one uses the verification harness without pipelining. Base ms uses the median time per pass. Ratios compare times within each of eight balanced rounds. Parentheses count the wins.
+
+| Width | Different values | Base ms | Skipped sums | Reuse | Nine | Both |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 9.266 | — | — | 0.991× (0/8) | — |
+| 2 | 0 | 10.584 | — | — | 0.981× (0/8) | — |
+| 4 | 0 | 13.810 | — | — | 0.965× (0/8) | — |
+| 8 | 0 | 19.834 | — | — | 0.967× (0/8) | — |
+| 16 | 0 | 30.273 | 161/565 | 1.001× (5/8) | 0.978× (0/8) | 0.979× (0/8) |
+| 32 | 0 | 53.434 | 161/565 | 1.001× (6/8) | 0.973× (0/8) | 0.973× (0/8) |
+| 64 | 0 | 103.911 | 161/565 | 0.997× (3/8) | 1.004× (6/8) | 1.004× (5/8) |
+| 128 | 0 | 189.514 | 161/565 | 0.998× (3/8) | 0.979× (0/8) | 0.981× (0/8) |
+
+Joining the experts preserved all **20,889,600 layer outputs** in the isolated checks. The complete blocks matched on 109,260,800 logits and 816 active state arrays across one pass over the eight widths. The combined expert launch lost all eight pairs at seven widths and won six at width 64. Reuse alone skipped 161 of 565 sum calculations per pass but changed the median paired speed by at most 0.3%. We kept both changes out of the service.
+
+The [raw observations](expert-nine.jsonl) include exact orders, peak allocations, layer comparisons and counts of reused activations. [Local tests](../../../../metal/tests/test_expert_nine.py) include 15 widths, repeated experts, a final partial group and the change to compact routes at 64 positions.
+
+```sh
+b=benchmarks/metal
+r="$b/results/2026-12-13-studio"
+python3 -IS "$b/check_expert_nine.py" --candidate metal --input "$r/expert-nine.jsonl"
+out=$(mktemp -d)
+PYTHONPATH="$PWD/metal" .venv/bin/python "$b/check_expert_nine.py" --checkpoint "$CHECKPOINT" > "$out/expert-nine.jsonl"
+python3 -IS "$b/check_expert_nine.py" --candidate metal --input "$out/expert-nine.jsonl"
+```
