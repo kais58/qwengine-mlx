@@ -1,4 +1,14 @@
-# Mac Studio checks on 13 December 2026
+# Mac Studio checks on 13 and 14 December 2026
+
+## 14 December release checkpoint
+
+The [scheduling comparison](MLXSERVE.md) covers 192 HTTP streams in six pairs of fresh workers. In matching mode, starting GPU work at each expert layer raised the median paired decode rate by **15.4% on new text** and **10.1% on full-file edits**. Both modes retained their own answers in all 96 comparisons. The default still uses matching arithmetic. Send `"match_greedy":false` on an individual request for the wider fast path. New writing can change with that option.
+
+The update also increases the GPU command buffer limit for eligible batches. The [shared document reader](SHARED-PREFIX.md) remains an offline experiment. Adding a second predictor and [joining the expert projections](SHARED.md#two-more-ways-to-save-gpu-work) provided little benefit. The [upstream review](UPSTREAM.md) covers Tim’s changes through `c679a43`.
+
+The larger repeat of the entire benchmark suite and a new exhaustive timing sweep were deferred at this checkpoint. The [earlier limit](LIMITS.md) applies only to that worker and its measured operations. It does not give a hardware speed limit for the new release.
+
+## Earlier measurements
 
 Across [648 fresh requests](RESTARTS.md), fast mode returned 108/108 files exactly at **1,387 tokens/s**, up from 91.5. This was a **15.16×** decode gain and **8.94×** for the whole request. The matching default reached 608 tokens/s on files and 155 tokens/s on open-ended replies. It reproduced every original answer and reasoning trace.
 
