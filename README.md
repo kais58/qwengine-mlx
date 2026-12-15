@@ -1,6 +1,6 @@
 # qwengine-mlx for Apple Silicon
 
-Run Qwen4-35B-A3B locally on a Mac through the terminal or an OpenAI-compatible HTTP endpoint. The Apple Silicon backend combines the 4-bit MLX checkpoint with Metal kernels for n-gram embeddings, residual mixing, Gated DeltaNet, expert selection and sparse attention. The optional single-stream decoder can verify many proposed tokens in one target pass.
+Ask Qwen4-35B-A3B about text and images locally on a Mac through the terminal or an OpenAI-compatible HTTP endpoint. The Apple Silicon backend combines the 4-bit MLX checkpoint with Metal kernels for n-gram embeddings, residual mixing, Gated DeltaNet, expert selection and sparse attention. The optional single-stream decoder can verify many proposed tokens in one target pass.
 
 ## Install and chat
 
@@ -23,6 +23,46 @@ By default, qwengine memory-maps the roughly 11.5 GB n-gram tables, fetches the 
 
 The default is direct answers with a 131,072-token context and up to 512 new tokens. Set `--reasoning-effort low|high|xhigh` for thinking, `--max-new` for a longer answer or `--ctx` to set the total token budget. The context covers the rendered prompt and the requested output. Interactive chat retains messages for the lifetime of the process. End it with Ctrl-D.
 
+## Read images
+
+Use `--image` to load the [4-bit vision checkpoint](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit) automatically. The model returns text. Repeat the flag to compare images in order or use `--chat` to ask follow-up questions about the same image.
+
+```bash
+.venv/bin/qwengine-cli --image dashboard.png --prompt "Which service has the highest latency?" --greedy
+.venv/bin/qwengine-cli --image before.jpg --image after.jpg --chat
+```
+
+For HTTP, start the server with `--vision`. It handles both text and image requests using a single set of language weights.
+
+```bash
+.venv/bin/qwengine-serve --vision --port 8080
+```
+
+Send a local PNG as an OpenAI `image_url` part. The CLI also accepts this message format in a JSON file via `--messages`.
+
+```python
+import base64, json, urllib.request
+from pathlib import Path
+
+data = base64.b64encode(Path("dashboard.png").read_bytes()).decode("ascii")
+parts = [
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}},
+    {"type": "text", "text": "Report the highest latency and its service name."},
+]
+body = {"model": "qwen4", "messages": [{"role": "user", "content": parts}], "temperature": 0}
+req = urllib.request.Request(
+    "http://127.0.0.1:8080/v1/chat/completions",
+    data=json.dumps(body).encode(),
+    headers={"Content-Type": "application/json"},
+)
+with urllib.request.urlopen(req) as response:
+    print(json.load(response)["choices"][0]["message"]["content"])
+```
+
+* User messages can interleave text with up to eight static PNG, JPEG or WebP images per request. The server accepts inline base64 data URLs only. It never opens client-supplied paths or fetches remote URLs.
+* Encoded image files can total 20 MiB before base64 encoding, with at most 32 megapixels per source image. Qwen4 resizes to a grid of 32 × 32 pixel patches. The default and `"detail": "high"` allow roughly 4 megapixels per image. Set `"detail": "low"` inside `image_url` for a 512 × 512 pixel budget. The combined limit is 8,192 visual tokens. Visual tokens count toward the context limit and the reported prompt usage.
+* Images always start with a fresh prompt state. Different pictures can have identical placeholder tokens. The server skips text prefix reuse, DFlash2 and prompt lookup for image requests. Text-only requests retain their configured optimisations. Include the original image in the message history when asking follow-up questions.
+
 ## Serve on the Mac
 
 ```bash
@@ -37,7 +77,7 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"qwen4","messages":[{"role":"user","content":"What is 17 + 25?"}],"temperature":0,"max_tokens":32}'
 ```
 
-The server listens on loopback and admits one decoding request at a time by default. It provides `/health`, `/v1/models` and streaming chat completions (`"stream":true`). The Mac port targets text inference on one GPU. Vision, recurrent-depth adapters and the DGX metrics interface are outside this backend. An [opt-in benchmark server](benchmarks/metal/results/2026-12-08-equivalents/) adds constrained JSON and named or required tool selection.
+The server listens on loopback and admits one decoding request at a time by default. It provides `/health`, `/v1/models` and streaming chat completions (`"stream":true`). The Mac port uses one GPU and defaults to text-only weights. Add `--vision` for [image input](#read-images). Recurrent-depth adapters and the DGX metrics interface are outside this backend. An [opt-in benchmark server](benchmarks/metal/results/2026-12-08-equivalents/) adds constrained JSON and named or required tool selection.
 
 For reasoning-enabled chat, the server and CLI give the model up to one quarter of its completion allowance for thinking, capped at 2,048 tokens by default. If the model is still thinking at that point, the decoder emits Qwen’s closing token and continues the same response. Natural early closure leaves more space for the answer. The closing token counts toward the completion limit.
 
@@ -127,9 +167,13 @@ Long-context retrieval on the same Studio recovered three distinct passphrases n
 
 ## Checkpoint and verification
 
-Both commands accept `--model-dir /path/to/checkpoint` for a local copy of the [4-bit text conversion](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text). The default download pins revision `a273992`. The runtime pins the [Qwen4 MLX-LM implementation](https://github.com/ml-explore/mlx-lm/pull/2140) at `7b35ab5`. The Mac backend expects the MLX tensor layout. The NVIDIA NVFP4 checkpoint belongs to the CUDA backend.
+Both commands accept `--model-dir /path/to/checkpoint` for a complete local MLX checkpoint. The [text conversion](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text) is pinned at `a273992` and the [vision conversion](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit) at `8f55c01`. The latter requires about 32.2 GB on a fresh machine. With the pinned text checkpoint cached, qwengine reuses its first five identical shards and downloads about 6.4 GB. Keep both snapshots when relying on those shared files for offline inference. The NVIDIA NVFP4 checkpoint belongs to the CUDA backend.
+
+The runtime pins [MLX-LM's Qwen4 vision support](https://github.com/ml-explore/mlx-lm/pull/2141) at `9e1accb`, which includes the [text model](https://github.com/ml-explore/mlx-lm/pull/2140). Run `bash setup.sh` again when upgrading from the text-only version.
 
 Run the Metal checks with `.venv/bin/python -m unittest discover -s metal/tests -v`. They cover the numerical kernels, prefix reuse, draft acceptance, rejection and state replay, stop and reasoning boundaries, benchmark accounting and the traffic proof.
+
+With a local `--vision` server on port 8080, run `.venv/bin/python benchmarks/metal/check_vision.py` to check image order, labels, a large table, streaming, follow-ups and text cache isolation. The script generates its fixtures locally. Use `--clients 3` to exercise simultaneous requests.
 
 The original [two-Spark engine](https://github.com/totally-tim/qwengine-dual-sparks) and its results follow.
 

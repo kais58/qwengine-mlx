@@ -16,6 +16,8 @@ from .options import batch_buffers, decode_buffers
 from .prefix_cache import RecurrentPromptTrie, allow_cached_turn, learn_branches
 from .reasoning import thinking_limit, thinking_processor
 from .tool_calls import ToolReply, tool_tokenizer
+from .vision import Vision
+from .vision_chat import install_image_prefill, with_images
 
 
 @pydantic.dataclasses.dataclass(frozen=True, kw_only=True)
@@ -39,6 +41,7 @@ router = fastapi.APIRouter(route_class=route.OpenAIRoute)
 async def chat_completions(
     body: ChatRequest, req: fastapi.Request, state: app.ServerStateDep
 ):
+    body, state = with_images(body, state)
     params = state.config.default_params
     overrides = body.model_dump(
         include={"thinking_budget", "speculative", "match_greedy"}, exclude_none=True
@@ -96,6 +99,7 @@ class QwenEngine(Engine):
         cache_chat_history=False,
     ):
         super().__init__(model, tokenizer, config=config)
+        self.vision = Vision.for_model(model)
         # ArraysCache can never trim, even before a rotating KV cache fills.
         self._recurrent_cache = hasattr(model, "make_cache") and any(
             type(layer) is ArraysCache for layer in model.make_cache()
@@ -182,6 +186,9 @@ class QwenEngine(Engine):
             return add(generation, sampler=sampler, logits_processors=logits_processors)
 
         decoding.add = add_with_budget
+
+        if self.vision is not None:
+            install_image_prefill(self._worker)
 
         if drafter is not None or lookup_width:
             from .speculative import SpeculativeDecoding

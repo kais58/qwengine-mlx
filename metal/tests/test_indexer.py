@@ -182,6 +182,7 @@ class IndexerTests(unittest.TestCase):
                 head_dim=256,
                 partial_rotary_factor=0.25,
                 rope_theta=1e7,
+                mrope_section=[11, 11, 10],
             )
         )
         layer.set_dtype(mx.bfloat16)

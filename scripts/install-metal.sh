@@ -20,5 +20,13 @@ if [[ ! -x .venv/bin/python ]]; then
   "$python" -c 'import platform, sys; sys.exit(0 if platform.machine() == "arm64" and sys.version_info >= (3, 11) else "Set PYTHON to an arm64 Python 3.11+ interpreter.")'
   "$python" -m venv .venv
 fi
-.venv/bin/python -m pip install -e .
+if .venv/bin/python -c 'import pip' 2>/dev/null; then
+  .venv/bin/python -m pip install -e .
+elif command -v uv >/dev/null; then
+  # A uv-created environment can have Python and no pip module.
+  uv pip install --python .venv/bin/python -e .
+else
+  .venv/bin/python -m ensurepip
+  .venv/bin/python -m pip install -e .
+fi
 echo "Start chatting with $root/.venv/bin/qwengine-cli --chat"

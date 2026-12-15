@@ -183,7 +183,7 @@ def selection(layer, x, state):
     split = state.shared.offset - OVERLAP
     qk = layer.index_qk_proj(x)
     offset = state.offset
-    layer._update_cache(qk[..., 512:], state, state.left_padding - split)
+    layer._update_cache(qk[..., 512:], state, state.left_padding - split, None)
     q = layer.q_layernorm(qk[..., :512].reshape(batch, 1, 4, 128))
     q = layer.rope(q.transpose(0, 2, 1, 3), offset=offset).astype(mx.float32)
     return selected_positions(score(q, state), state.left_padding, split + state._idx)
@@ -194,7 +194,9 @@ class SegmentedAttention(nn.Module):
         super().__init__()
         self.base = layer
 
-    def __call__(self, x, mask=None, cache=None):
+    def __call__(self, x, mask=None, cache=None, positions=None):
+        if positions is not None:
+            raise ValueError("Shared-prefix decoding requires a text-only prompt")
         b, w, _ = x.shape
         if w != 1 or not 2 <= b <= 32 or x.dtype != mx.bfloat16:
             raise ValueError("decode only")

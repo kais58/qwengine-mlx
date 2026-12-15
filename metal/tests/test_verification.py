@@ -10,6 +10,7 @@ import mlx.core as mx
 from mlx_lm.models.cache import ArraysCache, CacheList, LRUPromptCache
 from mlx_lm.models.qwen4_exp.config import ModelArgs
 from mlx_lm.models.qwen4_exp.model import Model
+from mlx_lm.server_v2.engine.generations import Generation
 from mlx_lm.sample_utils import apply_min_p, apply_top_k, apply_top_p
 
 from qwengine_mlx.backend import MetalGatedResidual, MetalNGramEmbedding
@@ -27,11 +28,25 @@ from qwengine_mlx.speculative import (
 )
 from qwengine_mlx.verify import Verifier
 from qwengine_mlx.streams import MetalStreams
+from qwengine_mlx.vision_chat import ImageRequest, install_image_prefill
+from qwengine_mlx.indexer import MetalIndexer
+from qwengine_mlx.attention import MetalAttention
 
 
-def tiny_model(hidden_size=128):
+def tiny_model(hidden_size=128, *, vision=False):
     args = ModelArgs(
         model_type="qwen4_moe",
+        image_token_id=254,
+        vision_config=dict(
+            depth=1,
+            hidden_size=32,
+            intermediate_size=48,
+            num_heads=4,
+            out_hidden_size=hidden_size,
+            num_position_embeddings=64,
+        )
+        if vision
+        else None,
         text_config=dict(
             hidden_size=hidden_size,
             num_hidden_layers=4,
@@ -730,6 +745,74 @@ class VerificationTests(unittest.TestCase):
             else:
                 for x, y in zip(a.cache, b.cache, strict=True):
                     self.assertTrue(mx.allclose(x, y, atol=1e-4).item())
+
+    def test_images_keep_private_positions_through_interrupted_chunks(self):
+        model = tiny_model(vision=True)
+        ids = [4, 5] + [254] * 20 + [6, 7] + [254] * 15 + [8, 9, 10, 11, 12]
+        pixels = (mx.random.normal((3, 128, 160)), mx.random.normal((3, 160, 96)))
+        tokens = mx.array([ids[:-1]])
+        reference = model.make_cache()
+        embedded = model.embed_inputs(tokens, pixel_values=pixels)
+        model(tokens, cache=reference, input_embeddings=embedded)
+        answer = model(mx.array([[ids[-1]]]), cache=reference)
+        mx.eval(answer)
+
+        # A vision request must forward positions through all three wrappers,
+        # even on a Mac that normally runs the unfused path.
+        model.model = MetalStreams(model.model)
+        layer = model.layers[-1]
+        layer.self_attn.indexer = MetalIndexer(layer.self_attn.indexer)
+        layer.self_attn = MetalAttention(layer.self_attn)
+        worker = SimpleNamespace(
+            _model=model,
+            _start_prefill=Mock(),
+            _prefill_chunk=Mock(),
+            _store_cache=Mock(),
+        )
+        store = worker._store_cache
+        install_image_prefill(worker)
+
+        def new(handle):
+            g = Generation(
+                handle=handle,
+                request=ImageRequest(ids, pixels=pixels),
+                max_tokens=4,
+                detokenizer=None,
+                text_reader=None,
+                stop_reader=None,
+                eos_token_ids=frozenset(),
+            )
+            worker._start_prefill(g)
+            return g
+
+        cancelled = new(1)
+        worker._prefill_chunk(cancelled, 7)
+        worker._store_cache(cancelled.prompt_cache, cancelled.prefilled_tokens)
+        self.assertIsNone(model._image_prompt)
+        row = new(2)
+        while not row.is_prefilled:
+            worker._prefill_chunk(row, 9)
+        actual = model(mx.array([[ids[-1]]]), cache=row.prompt_cache)
+        self.assertTrue(mx.allclose(answer, actual, atol=2e-4).item())
+        self.assertCacheClose(row.prompt_cache, reference)
+        worker._store_cache(row.prompt_cache, ids)
+        store.assert_not_called()
+        worker._store_cache(model.make_cache(), [3])
+        store.assert_called_once()
+        self.assertIsNone(model._image_prompt)
+        self.assertFalse(hasattr(row, "_images"))
+
+    def test_text_verification_with_an_empty_vision_position_cache(self):
+        model = tiny_model(vision=True)
+        ids = mx.array([[3, 7, 12, 5, 15, 11, 19]])
+        cache = model.make_cache()
+        verify = Verifier(model)
+        mx.eval(verify(ids, cache))
+        verify.commit(4)
+        expected = model.make_cache()
+        mx.eval(model(ids[:, :4], cache=expected))
+        self.assertCacheClose(cache, expected)
+        self.assertIsNone(model.model.position_state(cache)[0])
 
     def test_replay_and_next_step(self):
         verify = Verifier(self.model)

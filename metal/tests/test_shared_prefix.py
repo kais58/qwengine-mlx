@@ -44,6 +44,7 @@ def attention():
         indexer_kv_heads=1,
         partial_rotary_factor=0.5,
         rope_theta=1e7,
+        mrope_section=[11, 11, 10],
         rms_norm_eps=1e-6,
         sparse_attention=True,
         sparse_prefill_min_context=32768,

@@ -2,7 +2,7 @@ import dataclasses
 from copy import copy, deepcopy
 
 import mlx.core as mx
-from mlx_lm.models.cache import CacheList, PromptTrie, PromptTrieResult
+from mlx_lm.models.cache import ArraysCache, CacheList, PromptTrie, PromptTrieResult
 from mlx_lm.server_v2.engine.protocol import CheckpointKind
 
 
@@ -107,7 +107,8 @@ def _record_branch(worker, chunk, generation, room, position):
     for c in prefix:
         if isinstance(c, CacheList):
             for kv in c.caches:
-                kv.keys, kv.values = map(mx.contiguous, kv.keys_and_values())
+                if not isinstance(kv, ArraysCache):
+                    kv.keys, kv.values = map(mx.contiguous, kv.keys_and_values())
     mx.async_eval([c.state for c in prefix], [c.state for c in full])
     worker._store_cache(
         prefix,
@@ -307,6 +308,9 @@ def learn_branches(worker, *, record=False, tokenizer=None, cache_chat_history=F
 
 def _warm_tail(index, head, candidate, limit, reply_limit):
     """Only move a bounded, unrelated continuation, never a cold sibling."""
+    if getattr(candidate.request, "pixels", None):
+        # A shared system message can match even though images always start cold.
+        return None
     tokens = candidate.request.tokens
     end = len(tokens) - 1
     # Leave room for the suspended prompt. Even a cache hit can allocate

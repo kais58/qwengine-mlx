@@ -23,6 +23,7 @@ def main():
     p.add_argument(
         "--model-dir", help="local MLX checkpoint (default: pinned 4-bit Qwen4)"
     )
+    p.add_argument("--vision", action="store_true", help="enable Qwen4 image input")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--ctx", type=positive, default=DEFAULT_CONTEXT)
@@ -67,7 +68,12 @@ def main():
         p.error("prompt cache limits must be nonnegative")
     if args.ctx < 2 or not 1 <= args.port <= 65535:
         p.error("expected --ctx >= 2 and a port from 1 to 65535")
-    model, tokenizer, ctx = load_engine(args.model_dir, args.ple)
+    try:
+        model, tokenizer, ctx = load_engine(
+            args.model_dir, args.ple, vision=args.vision
+        )
+    except (ValueError, FileNotFoundError) as e:
+        p.error(str(e))
     mx.set_cache_limit(1024**3)
     drafter = load_drafter(model, args)
     config = settings.EngineConfig(

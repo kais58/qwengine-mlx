@@ -63,7 +63,8 @@ and prompt continuation verification adapt ideas from the CUDA implementations
 in satellitedown/qwengine and totally-tim/qwengine-dual-sparks. The optional
 RadixArk/Qwen4-35B-A3B-Dflash2 checkpoint is distributed separately.
 MLX-LM (https://github.com/ml-explore/mlx-lm) is a separately installed MIT
-licensed dependency. The Qwen4 model implementation comes from PR 2140.
+licensed dependency. The Qwen4 text and vision implementations come from
+PRs 2140 and 2141.
 
 The MLX attention and quantized projection kernels follow reduction orders
 used in MLX (https://github.com/ml-explore/mlx). The attention module adapts

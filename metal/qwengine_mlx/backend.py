@@ -1,7 +1,9 @@
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import mlx.core as mx
-from huggingface_hub import snapshot_download
+from huggingface_hub import snapshot_download, try_to_load_from_cache
 from mlx import nn
 from mlx_lm import load
 from mlx_lm.models.qwen4_exp.layers import MLP, SparseMoeBlock, _keep_last
@@ -18,6 +20,41 @@ from .streams import MetalStreams
 DEFAULT_CONTEXT = 131072
 MODEL = "mlx-community/Qwen4-35B-A3B-4bit-text"
 REVISION = "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
+VISION_MODEL = "mlx-community/Qwen4-35B-A3B-4bit"
+VISION_REVISION = "8f55c0174eea7d6ee46ccaefdc1b59b219800209"
+
+
+@contextmanager
+def checkpoint(model_dir, vision):
+    if model_dir is not None:
+        yield Path(model_dir).expanduser().resolve(strict=True)
+        return
+    if not vision:
+        yield Path(snapshot_download(MODEL, revision=REVISION))
+        return
+
+    # These five files have identical LFS hashes at the two pinned revisions.
+    # Assemble a private view at load time, leaving both Hub snapshots intact.
+    shared = {}
+    for i in range(1, 6):
+        name = f"model-{i:05}-of-00007.safetensors"
+        path = try_to_load_from_cache(MODEL, name, revision=REVISION)
+        if isinstance(path, str) and Path(path).is_file():
+            shared[name] = Path(path).absolute()
+    snapshot = Path(
+        snapshot_download(
+            VISION_MODEL, revision=VISION_REVISION, ignore_patterns=list(shared)
+        )
+    )
+    if not shared:
+        yield snapshot
+        return
+    with TemporaryDirectory(prefix="qwengine-vision-") as directory:
+        view = Path(directory)
+        files = {p.name: p.absolute() for p in snapshot.iterdir() if p.is_file()}
+        for name, path in (shared | files).items():
+            (view / name).symlink_to(path)
+        yield view
 
 
 def row_ids(history, multipliers, sizes, eos):
@@ -269,17 +306,22 @@ class MetalGatedResidual(nn.Module):
         return mixed
 
 
-def load_engine(model_dir=None, ple="mmap"):
+def load_engine(model_dir=None, ple="mmap", *, vision=False):
     if not mx.metal.is_available():
         raise RuntimeError("qwengine-mlx needs an Apple Silicon Mac with Metal")
     mx.set_default_device(mx.gpu)
-    if model_dir is None:
-        path = snapshot_download(MODEL, revision=REVISION)
-    else:
-        path = Path(model_dir).expanduser().resolve(strict=True)
+    with checkpoint(model_dir, vision) as path:
+        return _load_engine(path, ple, vision)
+
+
+def _load_engine(path, ple, vision):
     model, tokenizer, config = load(str(path), return_config=True, lazy=True)
     if config["model_type"] != "qwen4_moe":
         raise ValueError("Expected a Qwen4 MoE checkpoint in MLX format")
+    if vision and "vision_tower" not in model.model:
+        raise ValueError(
+            "Image input needs the Qwen4 MLX checkpoint with vision weights"
+        )
     for layer_index, layer in enumerate(model.layers):
         # Qwen4 computes routing logits in float32. Promote the BF16 router
         # once so each decode step reuses the same FP32 weights.

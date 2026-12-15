@@ -92,8 +92,10 @@ class MetalAttention(nn.Module):
             and mx.config.get("MLX_SDPA_BLOCKS", 0) in (0, 128)
         )
 
-    def __call__(self, x, mask=None, cache=None):
+    def __call__(self, x, mask=None, cache=None, positions=None):
         layer = self.base
+        if positions is not None:
+            return layer(x, mask, cache, positions)
         batch, width, _ = x.shape
         if not (
             # Each query uses just over a MiB of partials. Bound scratch.

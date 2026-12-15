@@ -29,22 +29,29 @@ class MetalStreams(Qwen4ExpModel):
         self.submit_layers = submit_layers
         self.layers = body.layers
         self.hc = body.hc
+        self.block = body.block
+        if "vision_tower" in body:
+            self.vision_tower = body.vision_tower
         self.embed_tokens = body.embed_tokens
         self.hyper_connection_mixer = body.hyper_connection_mixer
         self.first_attention = body.first_attention
         self.first_linear = body.first_linear
         self.train(body.training)
 
-    def __call__(self, ids, cache=None, input_embeddings=None):
+    def __call__(self, ids, cache=None, input_embeddings=None, deltas=None):
         if (
             cache is None
             or input_embeddings is not None
+            or deltas is not None
+            # After the final image, text continues at the largest visual
+            # coordinate. The literal cache offset would rotate the wrong keys.
+            or ("vision_tower" in self and self.position_state(cache)[0] is not None)
             # Pointwise kernels can also cover one token from each sequence.
             # Preserve the batch axis for attention, PLE and recurrent state.
             or not (ids.shape[0] == 1 or ids.shape[1] == 1)
             or not 1 <= ids.size <= 1024
         ):
-            return super().__call__(ids, cache, input_embeddings)
+            return super().__call__(ids, cache, input_embeddings, deltas)
 
         # Short forwards spend a large fraction of the step building the
         # graph. Queue one expert result at a time so the GPU can start on

@@ -152,8 +152,10 @@ class MetalIndexer(nn.Module):
             for name in ("weight", "scales", "biases"):
                 self.key_proj[name] = projection[name][512:]
 
-    def __call__(self, x, cache=None):
+    def __call__(self, x, cache=None, positions=None):
         layer = self.base
+        if positions is not None:
+            return layer(x, cache, positions)
         batch, rows = x.shape[:2]
         if not self.fused or type(cache) not in (KVCache, BatchKVCache):
             return layer(x, cache)
@@ -184,13 +186,13 @@ class MetalIndexer(nn.Module):
                 and x.dtype == mx.bfloat16
                 and (rows == 1 or (self.ordered and 2 <= rows <= MATCH_LOOKUP_LIMIT))
             ):
-                layer._update_cache(self.key_proj(x), cache, pad)
+                layer._update_cache(self.key_proj(x), cache, pad, None)
                 return None
             return layer(x, cache)
         if not (narrow or prefill):
             return layer(x, cache)
         qk = layer.index_qk_proj(x)
-        raw = layer._update_cache(qk[..., 512:], cache, pad)
+        raw = layer._update_cache(qk[..., 512:], cache, pad, None)
         q = layer.q_layernorm(qk[..., :512].reshape(batch, rows, 4, 128))
         q = layer.rope(q.transpose(0, 2, 1, 3), offset=offset).astype(mx.float32)
         if pad is None:

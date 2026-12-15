@@ -17,6 +17,7 @@ from .options import (
     load_drafter,
 )
 from .reasoning import thinking_limit, thinking_processor
+from .vision import MARKER, Source, Vision, image_content
 
 CLI_PREFILL = 256
 
@@ -33,6 +34,13 @@ def nonnegative(value):
     if n < 0:
         raise argparse.ArgumentTypeError("expected a nonnegative integer")
     return n
+
+
+def image_path(value):
+    path = Path(value).expanduser()
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"Image file not found: {value}")
+    return path
 
 
 def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
@@ -113,11 +121,14 @@ def verified_stream(model, tokenizer, tokens, args, drafter, thinking):
                     return
 
 
-def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, processors):
+def generate(
+    model, tokenizer, tokens, args, drafter, sampler, thinking, processors, *, pixels=()
+):
     from .verify import speculation_limit, supports_ordered
 
     if (
-        (drafter or args.prompt_lookup)
+        not pixels
+        and (drafter or args.prompt_lookup)
         and len(tokens) + args.max_new <= speculation_limit(model, args.prompt_lookup)
         and (not args.match_greedy or supports_ordered(model))
     ):
@@ -130,6 +141,11 @@ def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, process
     )
     # Keep native MLX settings on the prompt. Larger buffers only help
     # the steady-state single-row decode on the M4 Max.
+    inputs = (
+        model.embed_inputs(mx.array([tokens]), pixel_values=pixels)[0]
+        if pixels
+        else None
+    )
     stream = stream_generate(
         model,
         tokenizer,
@@ -138,6 +154,7 @@ def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, process
         sampler=sampler,
         logits_processors=processors,
         prefill_step_size=CLI_PREFILL,
+        input_embeddings=inputs,
     )
     first = next(stream, None)
     if first is None:
@@ -145,6 +162,21 @@ def generate(model, tokenizer, tokens, args, drafter, sampler, thinking, process
     yield first
     with mx.config.scoped_update(**limits) if limits else nullcontext():
         yield from stream
+
+
+def message_images(messages):
+    sources = []
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Each message must be an object")
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") != "text" for part in content
+        ):
+            if message.get("role") != "user":
+                raise ValueError("Only user messages can contain images")
+            message["content"] = image_content(content, sources)
+    return sources
 
 
 def main():
@@ -164,6 +196,18 @@ def main():
     inputs.add_argument(
         "--chat", action="store_true", help="keep a conversation in this terminal"
     )
+    p.add_argument(
+        "--image",
+        type=image_path,
+        action="append",
+        default=[],
+        help="attach a PNG, JPEG or WebP to --prompt or the first --chat turn (repeatable)",
+    )
+    p.add_argument(
+        "--vision",
+        action="store_true",
+        help="load the image-capable checkpoint even for text",
+    )
     p.add_argument("--max-new", type=positive, default=512)
     p.add_argument("--ctx", type=positive, default=DEFAULT_CONTEXT)
     p.add_argument(
@@ -182,7 +226,11 @@ def main():
     check_speculation(p, args)
     messages = []
     tools = None
+    sources = [Source(path) for path in args.image]
+    prefix = MARKER * len(sources)
     if args.messages:
+        if args.image:
+            p.error("With --messages, supply images as image_url content parts")
         document = json.loads(args.messages.read_text())
         if isinstance(document, dict):
             messages = document.get("messages")
@@ -193,12 +241,22 @@ def main():
             p.error(
                 "--messages expects an array or an object containing a messages array"
             )
+        try:
+            sources = message_images(messages)
+        except ValueError as e:
+            p.error(str(e))
     elif not args.chat:
-        messages.append({"role": "user", "content": args.prompt})
-    model, tokenizer, ctx = load_engine(args.model_dir, args.ple)
-    if args.dflash or args.dflash_dir or args.prompt_lookup:
+        messages.append({"role": "user", "content": prefix + args.prompt})
+    try:
+        model, tokenizer, ctx = load_engine(
+            args.model_dir, args.ple, vision=args.vision or bool(sources)
+        )
+    except (ValueError, FileNotFoundError) as e:
+        p.error(str(e))
+    vision = Vision.for_model(model)
+    if sources or args.dflash or args.dflash_dir or args.prompt_lookup:
         mx.set_cache_limit(1024**3)
-    drafter = load_drafter(model, args)
+    drafter = None if sources else load_drafter(model, args)
     sampler = make_sampler(temp=0 if args.greedy else 0.7, top_p=0.95)
     while True:
         if args.chat:
@@ -209,7 +267,8 @@ def main():
                 return
             if not prompt.strip():
                 continue
-            messages.append({"role": "user", "content": prompt})
+            messages.append({"role": "user", "content": prefix + prompt})
+            prefix = ""
         budget = thinking_limit(args.max_new, args.thinking_budget)
         effort = args.reasoning_effort if budget else "off"
         tokens = tokenizer.apply_chat_template(
@@ -219,6 +278,12 @@ def main():
             reasoning_effort=effort,
             tools=tools,
         )
+        pixels = ()
+        if sources:
+            try:
+                tokens, pixels = vision.prepare(tokens, sources)
+            except (OSError, ValueError) as e:
+                p.error(str(e))
         if len(tokens) + args.max_new > min(args.ctx, ctx):
             p.error("prompt plus --max-new exceeds the context limit")
         thinking = effort != "off"
@@ -227,7 +292,15 @@ def main():
         )
         content, reasoning = [], []
         for part in generate(
-            model, tokenizer, tokens, args, drafter, sampler, thinking, processors
+            model,
+            tokenizer,
+            tokens,
+            args,
+            drafter,
+            sampler,
+            thinking,
+            processors,
+            pixels=pixels,
         ):
             if part.token == tokenizer.think_end_id:
                 thinking = False

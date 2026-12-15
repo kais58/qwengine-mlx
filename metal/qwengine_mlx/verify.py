@@ -9,7 +9,7 @@ the original FP32 state and the projected values of this very block.
 from copy import copy
 
 import mlx.core as mx
-from mlx_lm.models.cache import CacheList
+from mlx_lm.models.cache import ArraysCache, CacheList
 
 from .attention import MetalAttention
 from .delta import MetalDelta
@@ -130,7 +130,11 @@ class Verifier:
         if count < self.width:
             for c in self.cache:
                 if isinstance(c, CacheList):
-                    c.trim(self.width - count)
+                    # The vision checkpoint adds an empty position state to
+                    # text requests. Only the two KV caches can be trimmed.
+                    for kv in c.caches:
+                        if not isinstance(kv, ArraysCache):
+                            kv.trim(self.width - count)
             for step in self.steps:
                 step.truncate(count)
             for ple in self.ple:

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Single-Mac Qwen4 inference with MLX and Metal"
 requires-python = ">=3.11"
 dependencies = [
-    "mlx-lm[server] @ git+https://github.com/ml-explore/mlx-lm.git@7b35ab57159442082a64f0a8282ea61b4940cd17",
+    "mlx-lm[server,vision] @ git+https://github.com/ml-explore/mlx-lm.git@9e1accb772d078c8702a5173b0ba4dfc3d50d030",
 ]
 
 [project.scripts]
