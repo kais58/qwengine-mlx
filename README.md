@@ -173,7 +173,7 @@ The runtime pins [MLX-LM's Qwen4 vision support](https://github.com/ml-explore/m
 
 Run the Metal checks with `.venv/bin/python -m unittest discover -s metal/tests -v`. They cover the numerical kernels, prefix reuse, draft acceptance, rejection and state replay, stop and reasoning boundaries, benchmark accounting and the traffic proof.
 
-With a local `--vision` server on port 8080, run `.venv/bin/python benchmarks/metal/check_vision.py` to check image order, labels, a large table, streaming, follow-ups and text cache isolation. The script generates its fixtures locally. Use `--clients 3` to exercise simultaneous requests.
+With a local `--vision` server on port 8080, run `.venv/bin/python benchmarks/metal/check_vision.py` to check image order, labels, a large table, streaming, follow-ups and text cache isolation. The script generates its fixtures locally. Use `--clients 3` to exercise simultaneous requests. See the [Mac Studio results and text replay](benchmarks/metal/results/2026-12-15-vision/) for the measured responses and checkpoint hashes.
 
 The original [two-Spark engine](https://github.com/totally-tim/qwengine-dual-sparks) and its results follow.
 

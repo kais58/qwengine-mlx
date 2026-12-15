@@ -1,0 +1,9 @@
+{"case": "text", "answer": "437", "correct": true, "prompt": 39, "cached": 38, "seconds": 0.04}
+{"case": "red", "answer": "red, LOT 4827", "correct": true, "prompt": 291, "cached": 0, "seconds": 0.385}
+{"case": "blue", "answer": "blue, UNIT 9153", "correct": true, "prompt": 291, "cached": 0, "seconds": 0.378}
+{"case": "red-again", "answer": "red, LOT 4827", "correct": true, "prompt": 291, "cached": 0, "seconds": 0.373}
+{"case": "ordered", "answer": "UNIT 9153; LOT 4827", "correct": true, "prompt": 520, "cached": 0, "seconds": 0.63}
+{"case": "follow-up", "answer": "red", "correct": true, "prompt": 297, "cached": 0, "seconds": 0.333}
+{"case": "low-detail", "answer": "blue, UNIT 9153", "correct": true, "prompt": 291, "cached": 0, "seconds": 0.395}
+{"case": "table", "answer": "4207", "correct": true, "prompt": 2328, "cached": 0, "seconds": 2.869}
+{"case": "text-again", "answer": "437", "correct": true, "prompt": 39, "cached": 38, "seconds": 0.038}

@@ -1,0 +1,79 @@
+[
+  {
+    "case": "intro",
+    "sha": "80ddcc6d22af32ba833d3cce256b3965a649eda017be7c2a7d29a9e45346a7d7",
+    "tokens": 4,
+    "cached": 0,
+    "prompt": 39
+  },
+  {
+    "case": "coding",
+    "sha": "e28b6bc10502f62a370675d24bce326faa3cd0ea0379c11fdf437921a553b786",
+    "tokens": 91,
+    "cached": 0,
+    "prompt": 46
+  },
+  {
+    "case": "structured",
+    "sha": "67dc8430b4952a7974ef862cc720e72ec387ff09611a082176d90f551bd64285",
+    "tokens": 320,
+    "cached": 0,
+    "prompt": 50
+  },
+  {
+    "case": "plain",
+    "sha": "5b18703e0c2af0e3cef4b0ddc0da83da6cf1ceb62bcc149cb119e951f39b606c",
+    "tokens": 60,
+    "cached": 0,
+    "prompt": 37
+  },
+  {
+    "case": "thought",
+    "sha": "ae0f0634b69c4b0d9618874cdd8268a82a32cc2e44d9ac069ec50ec9634764f6",
+    "tokens": 35,
+    "cached": 0,
+    "prompt": 42
+  },
+  {
+    "case": "repeat",
+    "sha": "80ddcc6d22af32ba833d3cce256b3965a649eda017be7c2a7d29a9e45346a7d7",
+    "tokens": 4,
+    "cached": 38,
+    "prompt": 39
+  },
+  {
+    "case": "lookup-115",
+    "sha": "53a32f18e56ffd8de97b3985cd7bab0db4817c339124274e9bc46e56727daeca",
+    "tokens": 7,
+    "cached": 0,
+    "prompt": 3584
+  },
+  {
+    "case": "lookup-172",
+    "sha": "1d332b37922ea14668d303d5ecdd81048a76c1965580768838f5fc97bf7f2ac4",
+    "tokens": 7,
+    "cached": 3560,
+    "prompt": 3584
+  },
+  {
+    "case": "lookup-115",
+    "sha": "53a32f18e56ffd8de97b3985cd7bab0db4817c339124274e9bc46e56727daeca",
+    "tokens": 7,
+    "cached": 3583,
+    "prompt": 3584
+  },
+  {
+    "case": "copy",
+    "sha": "de55f7c380fbd8c371a45c577d1216219fec8952882a3b7af4d6dd0b95e577f5",
+    "tokens": 256,
+    "cached": 0,
+    "prompt": 322
+  },
+  {
+    "case": "override",
+    "sha": "8af63ad6cf75d65ed7309ccb2f2c4c64e12ac35f6536628072e845f8bc148552",
+    "tokens": 126,
+    "cached": 0,
+    "prompt": 35
+  }
+]
