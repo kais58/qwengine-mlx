@@ -18,8 +18,9 @@ class ImageRequest(Request):
 class ImagePrompts:
     """Run image decoding on the prompt pool before admitting the request."""
 
-    def __init__(self, queue, vision, sources):
+    def __init__(self, queue, vision, sources, lookup=False):
         self.queue, self.vision, self.sources = queue, vision, sources
+        self.lookup = lookup
 
     def run(self, render, *args, **kwargs):
         def build():
@@ -30,9 +31,13 @@ class ImagePrompts:
                 raise http.APIError(400, str(e), param="messages") from e
             # Image placeholders identify positions, not image content. Never
             # look up text checkpoints, copy prompt spans or draft from them.
+            # With --image-lookup, only earlier answers can supply proposals.
             return ImageRequest(
                 tokens,
-                params=replace(request.params, speculative=False),
+                params=replace(
+                    request.params,
+                    speculative=self.lookup and request.params.speculative,
+                ),
                 text_state=request.text_state,
                 parse_tool_calls=request.parse_tool_calls,
                 pixels=pixels,
@@ -68,7 +73,9 @@ def with_images(body, state):
     if not sources:
         return body, state
     state = copy(state)
-    state.prompts = ImagePrompts(state.prompts, vision, sources)
+    state.prompts = ImagePrompts(
+        state.prompts, vision, sources, getattr(state.engine, "image_lookup", False)
+    )
     return body.model_copy(update={"messages": messages}), state
 
 

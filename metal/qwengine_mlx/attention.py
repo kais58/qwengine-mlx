@@ -92,9 +92,46 @@ class MetalAttention(nn.Module):
             and mx.config.get("MLX_SDPA_BLOCKS", 0) in (0, 128)
         )
 
+    def _image_block(self, x, mask, cache, positions):
+        """Text after the last image, entirely before sparse attention."""
+        batch, width, _ = x.shape
+        return (
+            positions.offset is not None
+            and batch == 1
+            and 2 <= width <= self.verify_limit
+            and x.dtype == mx.bfloat16
+            and cache is not None
+            and type(cache[0]) is KVCache
+            and cache[0].offset + width <= 2048
+            and isinstance(mask, str)
+            and mask == "causal"
+            and not self.base.training
+        )
+
+    def _verify_image(self, x, cache, positions):
+        """Match single-token reductions, rotating by the visual position."""
+        layer = self.base
+        _, width, _ = x.shape
+        state = cache[0]
+        start = state.offset
+        q, gate = mx.split(layer.q_proj(x).reshape(1, width, 16, -1), 2, axis=-1)
+        k = layer.k_proj(x).reshape(1, width, 2, 256)
+        v = layer.v_proj(x).reshape(1, width, 2, 256).transpose(0, 2, 1, 3)
+        offset = positions.offset
+        q = layer.rope(layer.q_norm(q).transpose(0, 2, 1, 3), offset=offset)
+        k = layer.rope(layer.k_norm(k).transpose(0, 2, 1, 3), offset=offset)
+        k, v = state.update_and_fetch(k, v)
+        layer.indexer(x, cache[1], positions)
+        state.keys = mx.depends(state.keys, (cache[1].keys, cache[1].values))
+        h = _dense(q, k, v, start, width)
+        h = h.transpose(0, 2, 1, 3).reshape(1, width, 4096)
+        return layer.o_proj(h * mx.sigmoid(gate.reshape(1, width, 4096)))
+
     def __call__(self, x, mask=None, cache=None, positions=None):
         layer = self.base
         if positions is not None:
+            if self._image_block(x, mask, cache, positions):
+                return self._verify_image(x, cache, positions)
             return layer(x, mask, cache, positions)
         batch, width, _ = x.shape
         if not (

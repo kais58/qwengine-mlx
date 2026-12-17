@@ -97,9 +97,11 @@ class QwenEngine(Engine):
         draft_width=8,
         batch_cached_turns=False,
         cache_chat_history=False,
+        image_lookup=False,
     ):
         super().__init__(model, tokenizer, config=config)
         self.vision = Vision.for_model(model)
+        self.image_lookup = image_lookup and self.vision is not None
         # ArraysCache can never trim, even before a rotating KV cache fills.
         self._recurrent_cache = hasattr(model, "make_cache") and any(
             type(layer) is ArraysCache for layer in model.make_cache()
@@ -190,7 +192,7 @@ class QwenEngine(Engine):
         if self.vision is not None:
             install_image_prefill(self._worker)
 
-        if drafter is not None or lookup_width:
+        if drafter is not None or lookup_width or self.image_lookup:
             from .speculative import SpeculativeDecoding
 
             self._worker._decoding = SpeculativeDecoding(
@@ -201,6 +203,7 @@ class QwenEngine(Engine):
                 drafter,
                 lookup_width,
                 draft_width,
+                image_lookup=self.image_lookup,
             )
             if drafter is not None:
                 from .draft import keep_draft_context

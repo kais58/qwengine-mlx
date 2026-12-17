@@ -9,10 +9,12 @@ from itertools import islice
 
 import mlx.core as mx
 
+from .answers import IMAGE_CONTEXT, Answers, answer_key
 from .history import Repetitions
 from .options import MATCH_LOOKUP_LIMIT
 from .reasoning import thinking_limit, thinking_processor
 from .verify import Verifier, speculation_limit, supports_ordered
+from .vision_chat import ImageRequest
 
 
 def _word(c):
@@ -538,6 +540,7 @@ class VerifiedRow:
         lookup_width,
         draft_width,
         sampler=None,
+        lookup=None,
     ):
         self.model = model
         self.generation = generation
@@ -579,7 +582,7 @@ class VerifiedRow:
         self.supplement = drafter.supplement(self.tokens) if drafter else None
         self.start = len(self.tokens)
         self.lookup = (
-            Lookup(request.tokens, lookup_width, tokenizer) if lookup_width else None
+            Lookup(request.tokens, lookup_width, tokenizer) if lookup_width else lookup
         )
         self.repetitions = (
             Repetitions(self.start, lookup_width, tokenizer)
@@ -835,7 +838,15 @@ class SpeculativeDecoding:
     """Delegate unsupported requests unchanged, using MLX-LM's own sampler."""
 
     def __init__(
-        self, base, model, tokenizer, limits, drafter, lookup_width, draft_width
+        self,
+        base,
+        model,
+        tokenizer,
+        limits,
+        drafter,
+        lookup_width,
+        draft_width,
+        image_lookup=False,
     ):
         self.base = base
         self.model = model
@@ -847,6 +858,8 @@ class SpeculativeDecoding:
         self.draft_width = draft_width
         self.row = None
         self.dropped = None
+        self.answers = Answers() if image_lookup else None
+        self.image_key = None
 
     @property
     def is_empty(self):
@@ -864,6 +877,8 @@ class SpeculativeDecoding:
     def add(self, generation, *, sampler, logits_processors):
         request = generation.request
         params = request.params
+        if isinstance(request, ImageRequest):
+            return self._add_image(generation, sampler, logits_processors)
         limit = self.context_limit if params.temperature == 0 else 32768
         if (
             not getattr(params, "speculative", True)
@@ -914,6 +929,41 @@ class SpeculativeDecoding:
         )
         generation.prompt_cache = None
 
+    def _add_image(self, generation, sampler, logits_processors):
+        request = generation.request
+        params = request.params
+        key = None
+        if (
+            self.answers is not None
+            and params.speculative
+            and params.match_greedy
+            and params.temperature == 0
+            and params.xtc_probability == 0
+            and params.logprobs is None
+            and not logits_processors
+            and request.text_state != "reasoning"
+            and generation.max_tokens >= 32
+            and len(request.tokens) + generation.max_tokens <= IMAGE_CONTEXT
+            and supports_ordered(self.model)
+        ):
+            key = answer_key(request.tokens, self.model.args.image_token_id)
+        if key is None:
+            return self.base.add(
+                generation, sampler=sampler, logits_processors=logits_processors
+            )
+        self.row = VerifiedRow(
+            self.model,
+            generation,
+            self.tokenizer,
+            self.limits,
+            None,  # The neural drafter has no visual positions.
+            0,  # Never copy spans of image placeholders from the prompt.
+            self.draft_width,
+            lookup=self.answers.lookup(key, len(request.tokens)),
+        )
+        self.image_key = key
+        generation.prompt_cache = None
+
     def decode(self):
         if self.row is None:
             return self.base.decode()
@@ -927,11 +977,18 @@ class SpeculativeDecoding:
         if self.row is None:
             return self.base.drop(generation)
         self.dropped, self.row = self.row, None
+        if self.image_key is not None:
+            row = self.dropped
+            end = row.start + generation.num_generated
+            self.answers.record(self.image_key, row.tokens[row.start : end])
+            self.image_key = None
 
     def remove_dropped(self):
         if self.dropped is None:
             return self.base.remove_dropped()
         row, self.dropped = self.dropped, None
+        if isinstance(row.generation.request, ImageRequest):
+            return []  # Image states are private and never stored.
         pair = row.checkpoint()
         return [pair] if pair else []
 

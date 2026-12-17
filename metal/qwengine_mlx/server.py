@@ -61,9 +61,18 @@ def main():
         type=nonnegative,
         help="default maximum thinking tokens per reply",
     )
+    p.add_argument(
+        "--image-lookup",
+        action="store_true",
+        help="propose image answers from recent replies to the same instructions (needs --vision, --match-greedy, --max-running 1)",
+    )
     add_speculation_options(p)
     args = p.parse_args()
     check_speculation(p, args)
+    if args.image_lookup and not (
+        args.vision and args.match_greedy and args.max_running == 1
+    ):
+        p.error("--image-lookup needs --vision, --match-greedy and --max-running 1")
     if min(args.prompt_cache_entries, args.prompt_cache_mib) < 0:
         p.error("prompt cache limits must be nonnegative")
     if args.ctx < 2 or not 1 <= args.port <= 65535:
@@ -96,6 +105,7 @@ def main():
             draft_width=args.draft_width,
             batch_cached_turns=args.batch_cached_turns,
             cache_chat_history=args.cache_chat_history,
+            image_lookup=args.image_lookup,
         ),
         tokenizer=tokenizer,
         config=settings.ServerConfig(
