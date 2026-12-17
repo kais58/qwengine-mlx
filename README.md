@@ -61,7 +61,7 @@ with urllib.request.urlopen(req) as response:
 
 * User messages can interleave text with up to eight static PNG, JPEG or WebP images per request. The server accepts inline base64 data URLs only. It never opens client-supplied paths or fetches remote URLs.
 * Encoded image files can total 20 MiB before base64 encoding, with at most 32 megapixels per source image. Qwen4 resizes to a grid of 32 × 32 pixel patches. The default and `"detail": "high"` allow roughly 4 megapixels per image. Set `"detail": "low"` inside `image_url` for a 512 × 512 pixel budget. The combined limit is 8,192 visual tokens. Visual tokens count toward the context limit and the reported prompt usage.
-* Images always start with a fresh prompt state. Different pictures can have identical placeholder tokens. The server skips text prefix reuse, DFlash2 and prompt lookup for image requests. Text-only requests retain their configured optimisations. Include the original image in the message history when asking follow-up questions.
+* Images always start with a fresh prompt state. Different pictures can have identical placeholder tokens. The server skips text prefix reuse, DFlash2 and prompt lookup for image requests. With `--image-lookup` (needs `--match-greedy`) it can propose an answer from recent replies to the same instructions. The model still checks every token against the new image. This applies to greedy requests without reasoning that fit in 2,048 tokens, including the reply limit. Text-only requests retain their configured optimisations. Include the original image in the message history when asking follow-up questions.
 
 ## Serve on the Mac
 
